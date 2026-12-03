@@ -24,10 +24,55 @@ const until = (t, now) => {
   if (m < 60) return `in ${m}m`;
   return `in ${Math.floor(m / 60)}h ${m % 60}m`;
 };
+// ---------- data source ----------
+// On the laptop the page talks to the local server. Installed on the phone (GitHub Pages) it reads
+// the snapshot the laptop pushes to the Apps Script relay, using the read-only key from the QR code.
+const REMOTE = location.hostname.endsWith(".github.io");
+const REMOTE_TFS = ["M1", "M5"];
+let relay = null, snap = null, snapAt = 0, snapLoading = null;
+if (REMOTE) {
+  try {
+    const h = location.hash;
+    if (h.startsWith("#key=")) {
+      const o = JSON.parse(atob(h.slice(5).replace(/-/g, "+").replace(/_/g, "/")));
+      if (/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(o.u) && o.k) localStorage.setItem("smc_cfg", JSON.stringify({ u: o.u, k: o.k }));
+      history.replaceState(null, "", location.pathname);
+    }
+  } catch (e) { /* bad QR */ }
+  try { relay = JSON.parse(localStorage.getItem("smc_cfg")); snap = JSON.parse(localStorage.getItem("smc_snap")); } catch (e) { /* none */ }
+}
+
+async function loadSnap() {
+  if (snap && Date.now() - snapAt < 10000) return snap;
+  if (!snapLoading) snapLoading = (async () => {
+    try {
+      const j = await (await fetch(relay.u, { method: "POST", body: JSON.stringify({ view: relay.k }), credentials: "omit", cache: "no-store" })).json();
+      if (j.error === "key") { localStorage.removeItem("smc_cfg"); relay = null; throw new Error("This phone's key is no longer valid – scan the new QR code."); }
+      if (!j.ok) throw new Error(j.error === "empty" ? "Laptop has not sent data yet." : j.error);
+      snap = j.snap; snapAt = Date.now();
+      try { localStorage.setItem("smc_snap", JSON.stringify(snap)); } catch (e) { /* quota */ }
+    } finally { snapLoading = null; }
+    return snap;
+  })();
+  try { return await snapLoading; } catch (e) { if (snap) return snap; throw e; }
+}
+
 async function api(path) {
-  const r = await fetch(path, { cache: "no-store" });
-  if (!r.ok) throw new Error((await r.text()) || r.statusText);
-  return r.json();
+  if (!REMOTE) {
+    const r = await fetch(path, { cache: "no-store" });
+    if (!r.ok) throw new Error((await r.text()) || r.statusText);
+    return r.json();
+  }
+  if (!relay) throw new Error("Not connected – scan the QR code from the laptop.");
+  const s = await loadSnap(), u = new URL(path, location.href), q = u.searchParams;
+  if (u.pathname.endsWith("/api/overview")) return { ...s.overview, now: Math.floor(Date.now() / 1000), snap_ts: s.ts };
+  if (u.pathname.endsWith("/api/trades")) { if (!s.trades) throw new Error("Trades not available yet."); return s.trades; }
+  if (u.pathname.endsWith("/api/candles")) {
+    const c = (s.candles || {})[q.get("symbol")] || {}, tf = q.get("tf");
+    const bars = (c[tf] || []).map(([time, open, high, low, close]) => ({ time, open, high, low, close }));
+    return { bars: q.get("count") && +q.get("count") < 10 ? bars.slice(-3) : bars, prev4h: c.prev4h || null };
+  }
+  throw new Error("not available on the phone");
 }
 function every(ms, fn) { fn(); timers.push(setInterval(fn, ms)); }
 function stopTimers() { timers.forEach(clearInterval); timers = []; }
@@ -36,8 +81,12 @@ function banner(msg) { const b = $("#banner"); b.textContent = msg || ""; b.clas
 async function loadOverview() {
   try {
     state.overview = await api("/api/overview");
-    const age = state.overview.mt5_age;
-    banner(age === null ? "Connecting to MT5…" : age > 20 ? `MT5 is slow to answer – account / positions are ${Math.round(age)}s old` : "");
+    let age = state.overview.mt5_age;
+    if (REMOTE) {
+      const old = state.overview.now - state.overview.snap_ts;
+      age = old > 60 ? old : 0;
+      banner(old > 60 ? `Laptop offline – last update ${until(state.overview.snap_ts, state.overview.now)}` : "");
+    } else banner(age === null ? "Connecting to MT5…" : age > 20 ? `MT5 is slow to answer – account / positions are ${Math.round(age)}s old` : "");
     const a = state.overview.account;
     const el = $("#acct");
     el.classList.toggle("off", !a || age === null || age > 20);
@@ -170,7 +219,7 @@ function renderDetailShell(sym) {
     <div class="dhead" id="dhead"><span class="sym">${esc(sym)}</span></div>
     <div class="split">
       <div class="panel">
-        <div class="bar" style="margin-bottom:10px"><div class="seg">${Object.keys(TF_SEC).map((tf) => `<span class="chip ${tf === "M1" ? "on" : ""}" data-tf="${tf}">${tf}</span>`).join("")}</div></div>
+        <div class="bar" style="margin-bottom:10px"><div class="seg">${Object.keys(TF_SEC).filter((tf) => !REMOTE || REMOTE_TFS.includes(tf)).map((tf) => `<span class="chip ${tf === "M1" ? "on" : ""}" data-tf="${tf}">${tf}</span>`).join("")}</div></div>
         <div class="chartbox" id="chart"></div>
       </div>
       <div class="side dside" id="dside">
@@ -301,7 +350,7 @@ async function showDetail(sym) {
 
 // ---------- Trades ----------
 async function showTrades() {
-  $("#view").innerHTML = `<div class="page"><div class="bar"><div class="seg">${[7, 30, 90].map((d) => `<span class="chip" data-d="${d}">${d} days</span>`).join("")}</div></div>
+  $("#view").innerHTML = `<div class="page"><div class="bar"><div class="seg">${(REMOTE ? [30] : [7, 30, 90]).map((d) => `<span class="chip" data-d="${d}">${d} days</span>`).join("")}</div></div>
     <div id="tr">${"<div class='sk' style='height:90px;margin-bottom:12px'></div>".repeat(3)}</div></div>`;
   let days = 30;
   const load = async () => {
@@ -391,4 +440,4 @@ window.addEventListener("hashchange", route);
 route();
 
 // installable app (Chrome needs a service worker; works on https or localhost)
-if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => {});
+if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("sw.js").catch(() => {});

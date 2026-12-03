@@ -1,0 +1,41 @@
+// SMC Desk phone relay. The laptop pushes a read-only snapshot (needs SECRET_), the installed phone app
+// reads it (needs VIEW_). Both keys live in Secret.js, which is never committed. Nothing here can trade.
+const CHUNK = 90000;               // CacheService holds at most 100 KB per value
+const TTL = 21600;                 // 6 h (cache maximum); the laptop refreshes every 15 s
+
+function out_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
+function ok_(k, want) { return typeof want === 'string' && want.length >= 24 && k === want; }
+
+function save_(text) {
+  const c = CacheService.getScriptCache(), parts = {}, n = Math.ceil(text.length / CHUNK);
+  for (let i = 0; i < n; i++) parts['s' + i] = text.slice(i * CHUNK, (i + 1) * CHUNK);
+  parts.n = String(n);
+  c.putAll(parts, TTL);
+}
+
+function load_() {
+  const c = CacheService.getScriptCache(), n = Number(c.get('n') || 0);
+  if (!n) return null;
+  const keys = []; for (let i = 0; i < n; i++) keys.push('s' + i);
+  const got = c.getAll(keys); let t = '';
+  for (const k of keys) { if (got[k] === undefined || got[k] === null) return null; t += got[k]; }
+  return t;
+}
+
+function doPost(e) {
+  let b; try { b = JSON.parse(e.postData.contents); } catch (x) { return out_({ok: false, error: 'bad data'}); }
+  if (b.view !== undefined) {                                     // phone app: read only
+    if (!ok_(b.view, VIEW_)) return out_({ok: false, error: 'key'});
+    const t = load_();
+    return t ? ContentService.createTextOutput('{"ok":true,"snap":' + t + '}').setMimeType(ContentService.MimeType.JSON)
+             : out_({ok: false, error: 'empty'});
+  }
+  if (!ok_(b.secret, SECRET_)) return out_({ok: false, error: 'secret'});
+  if (!b.snap) return out_({ok: false, error: 'no snap'});
+  const lock = LockService.getScriptLock(); if (!lock.tryLock(15000)) return out_({ok: false, error: 'busy'});
+  try { save_(JSON.stringify(b.snap)); return out_({ok: true}); }
+  catch (x) { return out_({ok: false, error: String(x).slice(0, 80)}); }
+  finally { lock.releaseLock(); }
+}
+
+function doGet() { return ContentService.createTextOutput('SMC Desk relay'); }

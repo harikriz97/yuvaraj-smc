@@ -224,10 +224,71 @@ def trades(days: int = Query(30, ge=1, le=365)):
     return {**res, "open": _cache["positions"], "orders": _cache["orders"]}
 
 
+# ---------------------------------------------------------------- phone relay
+# phone/phone_config.json (never committed): {"url": "<Apps Script /exec>", "secret": "...", "view": "..."}
+# Every PHONE_SECS the dashboard data is pushed there; the installed phone app reads it with the view key.
+PHONE_CFG = Path(__file__).parent / "phone" / "phone_config.json"
+PHONE_SECS = 15
+CANDLE_SECS = 60
+PHONE_BARS = {"M1": 120, "M5": 150}
+_phone = {"last_ok": 0, "error": ""}
+
+
+def _compact(bars):
+    return [[b["time"], b["open"], b["high"], b["low"], b["close"]] for b in bars]
+
+
+def _phone_sender():
+    import urllib.request
+    candles_at, candles = 0, {}
+    while True:
+        time.sleep(PHONE_SECS - time.time() % PHONE_SECS)
+        try:
+            cfg = json.loads(PHONE_CFG.read_text(encoding="utf-8"))
+            if not str(cfg.get("url", "")).startswith("https://script.google.com/") or len(cfg.get("secret", "")) < 24:
+                continue
+            ov = overview()
+            if time.time() - candles_at >= CANDLE_SECS:
+                for st in ov["symbols"]:
+                    sym, c = st["symbol"], {}
+                    for tf, n in PHONE_BARS.items():
+                        try:
+                            r = _ask(("candles", sym, tf, n), _candles, sym, tf, n)
+                            c[tf] = _compact(r["bars"])
+                            c["prev4h"] = r["prev4h"]
+                        except HTTPException:
+                            pass
+                    if c:
+                        candles[sym] = c
+                candles_at = time.time()
+            try:
+                tr = trades(30)
+            except HTTPException:
+                tr = None
+            snap = {"ts": int(time.time()), "overview": ov, "trades": tr, "candles": candles}
+            body = json.dumps({"secret": cfg["secret"], "snap": snap}, separators=(",", ":")).encode()
+            req = urllib.request.Request(cfg["url"], data=body, headers={"Content-Type": "text/plain"})
+            with urllib.request.urlopen(req, timeout=40) as r:
+                res = json.loads(r.read().decode())
+            if res.get("ok"):
+                _phone.update(last_ok=time.time(), error="")
+            else:
+                _phone["error"] = str(res.get("error"))[:80]
+        except FileNotFoundError:
+            pass                                     # phone relay not set up on this machine
+        except Exception as e:                       # noqa: BLE001 - never log the url / secret, only the error type
+            _phone["error"] = type(e).__name__
+
+
+threading.Thread(target=_phone_sender, daemon=True, name="phone").start()
+
+
 @app.get("/api/health")
 def health():
     age = time.time() - _cache["refreshed"] if _cache["refreshed"] else None
-    return {"mt5_connected": _cache["refreshed"] > 0, "last_refresh_secs_ago": age}
+    return {"mt5_connected": _cache["refreshed"] > 0, "last_refresh_secs_ago": age,
+            "phone_last_push_secs_ago": time.time() - _phone["last_ok"] if _phone["last_ok"] else None,
+            "phone_error": _phone["error"]}
 
 
 app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
