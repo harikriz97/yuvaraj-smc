@@ -57,6 +57,20 @@ async function loadSnap() {
   try { return await snapLoading; } catch (e) { if (snap) return snap; throw e; }
 }
 
+// chart candles live in their own relay blob (updated once a minute), fetched only for the pair page
+let cand = null, candAt = 0, candLoading = null;
+async function loadCandles() {
+  if (cand && Date.now() - candAt < 30000) return cand;
+  if (!candLoading) candLoading = (async () => {
+    try {
+      const j = await (await fetch(relay.u, { method: "POST", body: JSON.stringify({ view: relay.k, part: "c" }), credentials: "omit", cache: "no-store" })).json();
+      if (j.ok) { cand = j.candles.c; candAt = Date.now(); }
+    } finally { candLoading = null; }
+    return cand;
+  })();
+  try { return await candLoading; } catch (e) { return cand; }
+}
+
 async function api(path) {
   if (!REMOTE) {
     const r = await fetch(path, { cache: "no-store" });
@@ -68,7 +82,7 @@ async function api(path) {
   if (u.pathname.endsWith("/api/overview")) return { ...s.overview, now: Math.floor(Date.now() / 1000), snap_ts: s.ts };
   if (u.pathname.endsWith("/api/trades")) { if (!s.trades) throw new Error("Trades not available yet."); return s.trades; }
   if (u.pathname.endsWith("/api/candles")) {
-    const c = (s.candles || {})[q.get("symbol")] || {}, tf = q.get("tf");
+    const c = ((await loadCandles()) || {})[q.get("symbol")] || {}, tf = q.get("tf");
     const bars = (c[tf] || []).map(([time, open, high, low, close]) => ({ time, open, high, low, close }));
     return { bars: q.get("count") && +q.get("count") < 10 ? bars.slice(-3) : bars, prev4h: c.prev4h || null };
   }
@@ -102,8 +116,8 @@ async function loadOverview() {
     let age = state.overview.mt5_age;
     if (REMOTE) {
       const old = state.overview.now - state.overview.snap_ts;
-      age = old > 60 ? old : 0;
-      banner(old > 60 ? `Laptop offline – last update ${until(state.overview.snap_ts, state.overview.now)}` : "");
+      age = old > 90 ? old : 0;
+      banner(old > 90 ? `Laptop offline – last update ${until(state.overview.snap_ts, state.overview.now)}` : "");
     } else banner(age === null ? "Connecting to MT5…" : age > 20 ? `MT5 is slow to answer – account / positions are ${Math.round(age)}s old` : "");
     const a = state.overview.account;
     const el = $("#acct");

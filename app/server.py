@@ -228,10 +228,18 @@ def trades(days: int = Query(30, ge=1, le=365)):
 # phone/phone_config.json (never committed): {"url": "<Apps Script /exec>", "secret": "...", "view": "..."}
 # Every PHONE_SECS the dashboard data is pushed there; the installed phone app reads it with the view key.
 PHONE_CFG = Path(__file__).parent / "phone" / "phone_config.json"
-PHONE_SECS = 15
+PHONE_SECS = 10
 CANDLE_SECS = 60
 PHONE_BARS = {"M1": 120, "M5": 150}
 _phone = {"last_ok": 0, "error": ""}
+
+
+def _relay(cfg, body):
+    import urllib.request
+    req = urllib.request.Request(cfg["url"], data=json.dumps(body, separators=(",", ":")).encode(),
+                                 headers={"Content-Type": "text/plain"})
+    with urllib.request.urlopen(req, timeout=40) as r:
+        return json.loads(r.read().decode())
 
 
 def _compact(bars):
@@ -239,8 +247,7 @@ def _compact(bars):
 
 
 def _phone_sender():
-    import urllib.request
-    candles_at, candles = 0, {}
+    candles_at = 0
     while True:
         time.sleep(PHONE_SECS - time.time() % PHONE_SECS)
         try:
@@ -248,7 +255,21 @@ def _phone_sender():
             if not str(cfg.get("url", "")).startswith("https://script.google.com/") or len(cfg.get("secret", "")) < 24:
                 continue
             ov = overview()
+            try:
+                tr = trades(30)
+            except HTTPException:
+                tr = None
+            # small dashboard snapshot every PHONE_SECS (the phone's "laptop online" signal)
+            snap = {"ts": int(time.time()), "overview": ov, "trades": tr,
+                    "vapid": VAPID_PUB.read_text().strip() if VAPID_PUB.exists() else ""}
+            res = _relay(cfg, {"secret": cfg["secret"], "snap": snap})
+            if res.get("ok"):
+                _phone.update(last_ok=time.time(), error="")
+            else:
+                _phone["error"] = str(res.get("error"))[:80]
+            # chart candles (most of the bytes) only every CANDLE_SECS, in their own blob
             if time.time() - candles_at >= CANDLE_SECS:
+                candles = {}
                 for st in ov["symbols"]:
                     sym, c = st["symbol"], {}
                     for tf, n in PHONE_BARS.items():
@@ -260,21 +281,8 @@ def _phone_sender():
                             pass
                     if c:
                         candles[sym] = c
-                candles_at = time.time()
-            try:
-                tr = trades(30)
-            except HTTPException:
-                tr = None
-            snap = {"ts": int(time.time()), "overview": ov, "trades": tr, "candles": candles,
-                    "vapid": VAPID_PUB.read_text().strip() if VAPID_PUB.exists() else ""}
-            body = json.dumps({"secret": cfg["secret"], "snap": snap}, separators=(",", ":")).encode()
-            req = urllib.request.Request(cfg["url"], data=body, headers={"Content-Type": "text/plain"})
-            with urllib.request.urlopen(req, timeout=40) as r:
-                res = json.loads(r.read().decode())
-            if res.get("ok"):
-                _phone.update(last_ok=time.time(), error="")
-            else:
-                _phone["error"] = str(res.get("error"))[:80]
+                if _relay(cfg, {"secret": cfg["secret"], "candles": {"ts": int(time.time()), "c": candles}}).get("ok"):
+                    candles_at = time.time()
         except FileNotFoundError:
             pass                                     # phone relay not set up on this machine
         except Exception as e:                       # noqa: BLE001 - never log the url / secret, only the error type
@@ -299,13 +307,6 @@ _push = {"sent": 0, "error": "", "subs": 0}
 
 def _hm(t):
     return datetime.fromtimestamp(t, IST).strftime("%H:%M")
-
-
-def _relay(cfg, body):
-    import urllib.request
-    req = urllib.request.Request(cfg["url"], data=json.dumps(body).encode(), headers={"Content-Type": "text/plain"})
-    with urllib.request.urlopen(req, timeout=40) as r:
-        return json.loads(r.read().decode())
 
 
 def _events(st, old, now):
