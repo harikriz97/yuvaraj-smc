@@ -15,7 +15,7 @@
   --mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text);
+html, body { margin: 0; min-height: 100%; overflow-x: clip; max-width: 100%; background: var(--bg); color: var(--text);
   font: 14px/1.45 Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 a { color: inherit; text-decoration: none; }
 .hidden { display: none !important; }
@@ -24,12 +24,12 @@ a { color: inherit; text-decoration: none; }
 .small { font-size: 12px; color: var(--muted); }
 
 /* ambient background */
-.bg-glow { position: fixed; inset: -20vmax; z-index: -1; pointer-events: none;
+.bg-glow { position: fixed; inset: 0; overflow: hidden; z-index: -1; pointer-events: none;
   background:
     radial-gradient(40vmax 40vmax at 15% 10%, rgba(34, 197, 94, .10), transparent 60%),
     radial-gradient(45vmax 45vmax at 90% 20%, rgba(99, 102, 241, .13), transparent 60%),
     radial-gradient(40vmax 40vmax at 60% 100%, rgba(244, 63, 94, .08), transparent 60%);
-  animation: drift 30s ease-in-out infinite alternate; }
+  will-change: transform; animation: drift 30s ease-in-out infinite alternate; }
 @keyframes drift { to { transform: translate3d(-3vmax, 2vmax, 0) rotate(8deg); } }
 
 /* ============ header ============ */
@@ -98,7 +98,7 @@ main { padding: 20px; max-width: 1440px; margin: 0 auto; }
 
 /* ============ pair cards ============ */
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
-.card { --c: var(--faint); --glow: transparent;
+.card { --c: var(--faint); --glow: transparent; contain: layout paint;
   position: relative; display: flex; flex-direction: column; gap: 12px; padding: 16px; min-width: 0;
   border-radius: var(--radius); background: var(--glass); border: 1px solid var(--stroke);
   backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
@@ -114,7 +114,7 @@ main { padding: 20px; max-width: 1440px; margin: 0 auto; }
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor; mask-composite: exclude; opacity: .8; }
 .card.bull::after, .card.bear::after { content: ""; position: absolute; top: -40%; right: -20%; width: 70%; height: 90%; z-index: -1;
-  background: radial-gradient(closest-side, var(--glow), transparent); opacity: .35; filter: blur(10px); pointer-events: none; }
+  background: radial-gradient(closest-side, var(--glow), transparent); opacity: .3; pointer-events: none; }
 .card.idle { opacity: .62; }
 .card.idle:hover { opacity: .9; }
 
@@ -123,10 +123,14 @@ main { padding: 20px; max-width: 1440px; margin: 0 auto; }
 .chead { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
 .chead .left { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; }
 .chead .right { margin-left: auto; display: flex; flex-direction: column; align-items: flex-end; gap: 5px; }
-.chead .price { margin-left: 0; }
+.chead .price { margin-left: 0; padding: 1px 0; font-size: 16px; line-height: 22px; }
+.chead .right .chg { line-height: 16px; }
 .price { margin-left: auto; font-size: 15px; font-weight: 600; padding: 1px 6px; border-radius: 6px; }
 .price.flash-up { animation: flashUp .9s ease-out; }
 .price.flash-down { animation: flashDown .9s ease-out; }
+.chead .price.flash-up { animation-name: flashUpT; } .chead .price.flash-down { animation-name: flashDownT; }
+@keyframes flashUpT { 0% { color: var(--green-2); text-shadow: 0 0 12px var(--green); } }
+@keyframes flashDownT { 0% { color: var(--red-2); text-shadow: 0 0 12px var(--red); } }
 .chg { font-size: 11.5px; font-weight: 600; padding: 2px 7px; border-radius: 7px; }
 .chg.up { background: var(--green-bg); } .chg.down { background: var(--red-bg); }
 
@@ -245,7 +249,7 @@ td.r, th.r { text-align: right; }
 @media (max-width: 640px) {
   /* no backdrop-filter here: it would trap the fixed bottom tab bar inside the header */
   .top { gap: 10px; padding: 10px 14px; padding-top: max(10px, env(safe-area-inset-top));
-    backdrop-filter: none; -webkit-backdrop-filter: none; background: rgba(10, 12, 17, .94); }
+    backdrop-filter: none; -webkit-backdrop-filter: none; background: #0a0c11; }
   .acct { font-size: 12px; padding: 6px 10px; }
   .acct .hide-m { display: none; }
   /* bottom tab bar like a native app */
@@ -263,6 +267,12 @@ td.r, th.r { text-align: right; }
   .nitem { grid-template-columns: 62px minmax(0, 1fr); }
   .nitem .cd { grid-column: 2; justify-self: start; }
   .card:hover { transform: none; }
+  /* phones: no glass blur behind cards/tiles (big GPU cost when scrolling), still animation, solid cards instead */
+  .card, .tile, .panel { backdrop-filter: none; -webkit-backdrop-filter: none; background: #12151c; }
+  .tabs { backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); background: rgba(18, 21, 29, .9); }
+  .bg-glow { animation: none; }
+  .card { transition: transform .15s var(--ease); }
+  .card.enter { animation-duration: .35s; animation-delay: calc(min(var(--i, 0), 6) * 30ms); }
 }
 
 /* ============ opening screen ============ */

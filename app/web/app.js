@@ -165,11 +165,11 @@ function card(s, now, i, enter) {
   else if (ord) trade = `<span class="tag info">${esc(ord.type)}</span><span class="small num" style="margin-left:auto">@ ${px(ord.price, s.digits)}</span>`;
   else if (s.step >= 5 && s.active) trade = `<span class="small">${/TP/.test(s.lines[4]) ? "🏆" : "❌"} ${esc(s.lines[4])}</span>`;
   const nn = nextNews(s, now);
-  const chg = s.change === undefined ? "" : `<span class="chg num ${s.change >= 0 ? "up" : "down"}">${s.change >= 0 ? "+" : ""}${s.change.toFixed(2)}%</span>`;
-  return `<a class="card ${info.cls} ${enter ? "enter" : ""}" style="--i:${i}" href="#/s/${encodeURIComponent(s.symbol)}">
+  // price + change are filled in by livePrices(), so a tick does not rebuild the card
+  return `<a class="card ${info.cls} ${enter ? "enter" : ""}" style="--i:${i}" data-sym="${esc(s.symbol)}" href="#/s/${encodeURIComponent(s.symbol)}">
     <div class="chead">
       <div class="left"><span class="sym">${esc(s.symbol)}</span>${info.tag}</div>
-      <div class="right"><span class="price num ${flashClass(s.symbol, s.bid)}">${px(s.bid, s.digits)}</span>${chg}</div>
+      <div class="right"><span class="price num"></span><span class="chg num"></span></div>
     </div>
     ${tracker(step)}
     ${body}
@@ -215,14 +215,61 @@ function renderDash() {
     ["all", "All", o.symbols.length], ["active", "Setups", count((s) => s.active)],
     ["trades", "Trades", count(isTrade)], ["news", "News 1h", count(isNews)],
   ].map(([k, t, n]) => `<span class="chip ${state.filter === k ? "on" : ""}" data-f="${k}">${t}<b>${n}</b></span>`).join("");
-  const enter = !dashRendered;
-  $("#view").innerHTML = `<div class="${enter ? "page" : ""}">
-    ${summary(o)}
-    <div class="bar"><div class="seg">${chips}</div><span class="spacer"></span><span class="clock num">${fmtIST(now, true)} IST</span></div>
-    ${list.length ? `<div class="grid">${list.map((s, i) => card(s, now, i, enter)).join("")}</div>` : `<div class="empty">Nothing here right now.</div>`}
-  </div>`;
+  const enter = !dashRendered || !$("#grid");
+  if (enter) {   // build the frame once; later refreshes only patch what changed
+    $("#view").innerHTML = `<div class="page"><div id="sum"></div>
+      <div class="bar"><div class="seg" id="chips"></div><span class="spacer"></span><span class="clock num" id="clock"></span></div>
+      <div class="grid" id="grid"></div><div class="empty hidden" id="none">Nothing here right now.</div></div>`;
+    $("#chips").onclick = (e) => { const c = e.target.closest(".chip"); if (c) { state.filter = c.dataset.f; renderDash(); } };
+  }
+  setHTML($("#sum"), summary(o));
+  setHTML($("#chips"), chips);
+  $("#clock").textContent = `${fmtIST(now, true)} IST`;
+  patchList($("#grid"), list.map((s, i) => [s.symbol, card(s, now, i, enter)]));
+  $("#none").classList.toggle("hidden", list.length > 0);
+  livePrices(list);
   dashRendered = true;
-  document.querySelectorAll(".chip[data-f]").forEach((c) => c.onclick = () => { state.filter = c.dataset.f; dashRendered = false; renderDash(); });
+}
+
+function setHTML(el, html) { if (el._h !== html) { el.innerHTML = html; el._h = html; } }
+
+// keyed update: only cards whose markup changed are replaced, the rest stay (animations keep running, no flicker)
+function patchList(box, items) {
+  const old = new Map([...box.children].map((c) => [c.dataset.sym, c]));
+  let prev = null;
+  for (const [key, html] of items) {
+    let el = old.get(key);
+    old.delete(key);
+    if (!el || el._h !== html) {
+      const t = document.createElement("template");
+      t.innerHTML = html.trim();
+      const n = t.content.firstElementChild;
+      n._h = html;
+      if (el) el.replaceWith(n);
+      el = n;
+    }
+    const want = prev ? prev.nextElementSibling : box.firstElementChild;
+    if (want !== el) box.insertBefore(el, want);
+    prev = el;
+  }
+  old.forEach((el) => el.remove());
+}
+
+function livePrices(list) {
+  for (const s of list) {
+    const c = document.querySelector(`.card[data-sym="${CSS.escape(s.symbol)}"]`);
+    if (!c) continue;
+    const p = c.querySelector(".price"), g = c.querySelector(".chg");
+    const txt = px(s.bid, s.digits);
+    if (p.textContent !== txt) {
+      const f = flashClass(s.symbol, s.bid);
+      p.textContent = txt;
+      if (f) { p.classList.remove("flash-up", "flash-down"); void p.offsetWidth; p.classList.add(f); }
+    }
+    if (s.change === undefined) { g.textContent = ""; g.className = "chg num hidden"; continue; }
+    g.textContent = `${s.change >= 0 ? "+" : ""}${s.change.toFixed(2)}%`;
+    g.className = `chg num ${s.change >= 0 ? "up" : "down"}`;
+  }
 }
 
 function skeleton() {
