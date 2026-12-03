@@ -265,7 +265,8 @@ def _phone_sender():
                 tr = trades(30)
             except HTTPException:
                 tr = None
-            snap = {"ts": int(time.time()), "overview": ov, "trades": tr, "candles": candles}
+            snap = {"ts": int(time.time()), "overview": ov, "trades": tr, "candles": candles,
+                    "vapid": VAPID_PUB.read_text().strip() if VAPID_PUB.exists() else ""}
             body = json.dumps({"secret": cfg["secret"], "snap": snap}, separators=(",", ":")).encode()
             req = urllib.request.Request(cfg["url"], data=body, headers={"Content-Type": "text/plain"})
             with urllib.request.urlopen(req, timeout=40) as r:
@@ -283,12 +284,148 @@ def _phone_sender():
 threading.Thread(target=_phone_sender, daemon=True, name="phone").start()
 
 
+# ---------------------------------------------------------------- phone push notifications
+# The phone app subscribes (Web Push) and stores the subscription in the relay with its view key.
+# This loop watches the EA state files and pushes: new 4H sweep, each step, entry, fill, result,
+# and red/orange news within 30 min for a live setup / open trade.  Keys: phone/vapid_private.pem (never committed).
+VAPID_KEY = Path(__file__).parent / "phone" / "vapid_private.pem"
+VAPID_PUB = Path(__file__).parent / "phone" / "vapid_public.txt"
+PUSH_STATE = Path(__file__).parent / "phone" / "push_state.json"
+PUSH_SECS = 5
+NEWS_MINS = 30
+IST = timezone(timedelta(hours=5, minutes=30))
+_push = {"sent": 0, "error": "", "subs": 0}
+
+
+def _hm(t):
+    return datetime.fromtimestamp(t, IST).strftime("%H:%M")
+
+
+def _relay(cfg, body):
+    import urllib.request
+    req = urllib.request.Request(cfg["url"], data=json.dumps(body).encode(), headers={"Content-Type": "text/plain"})
+    with urllib.request.urlopen(req, timeout=40) as r:
+        return json.loads(r.read().decode())
+
+
+def _events(st, old, now):
+    """compare one symbol's state with what was last notified -> list of (title, body)"""
+    sym, d = st["symbol"], st.get("digits", 5)
+    f = lambda v: f"{v:.{d}f}"
+    bull = st.get("dir") == 1
+    side = "🟢 Bullish" if bull else "🔴 Bearish"
+    out = []
+    key, step = st.get("sweep") or 0, st.get("step", 0) if st["active"] else 0
+    if st["active"] and key and key != old.get("sweep"):
+        out.append((f"{sym} · {side} 4H sweep", f"Level {f(st.get('level', 0))} · {_hm(key + 60)} IST"))
+        old.update(sweep=key, step=1)
+    if st["active"] and key == old.get("sweep") and step > old.get("step", 0):
+        for n in range(old.get("step", 0) + 1, step + 1):
+            if n == 2:
+                out.append((f"{sym} · 15M OB touched ✓", f"{side} setup · waiting for the 5M close"))
+            elif n == 3:
+                out.append((f"{sym} · 5M close ✓", f"{side} setup · 1M entry next"))
+            elif n == 4 and st.get("ep"):
+                out.append((f"{sym} · {'BUY' if bull else 'SELL'} entry placed",
+                            f"Entry {f(st['ep'])} · SL {f(st['sl'])} · TP {f(st['tp'])}"))
+            elif n >= 5:
+                res = (st.get("lines") or [""] * 5)[4] or "Setup finished"
+                out.append((f"{sym} · {'🏆' if 'TP' in res else '❌'} result", res))
+        old["step"] = step
+    tickets = sorted(p["ticket"] for p in st.get("positions", []))
+    for p in st.get("positions", []):
+        if p["ticket"] not in old.get("pos", []):
+            out.append((f"{sym} · trade filled", f"{p['side']} {p['volume']} @ {f(p['open'])} · SL {f(p['sl'])} · TP {f(p['tp'])}"))
+    old["pos"] = tickets
+    seen = set(old.get("news", []))
+    if st["active"] or tickets:
+        soon = {}
+        for n in st.get("news", []):
+            if n.get("imp", 0) >= 1 and 0 <= n["t"] - now <= NEWS_MINS * 60 and f"{n['t']}|{n['name']}" not in seen:
+                soon.setdefault(n["t"], []).append(n)
+                seen.add(f"{n['t']}|{n['name']}")
+        for t, ns in sorted(soon.items()):
+            lines = [f"{'🔴' if n['imp'] == 2 else '🟠'} {n['cur']} {n['name']}" for n in ns[:4]]
+            out.append((f"⚠️ {sym} · news in {max(1, round((t - now) / 60))} min ({_hm(t)} IST)",
+                        "\n".join(lines) + "\nCareful with this setup / trade"))
+    old["news"] = [k for k in seen if int(k.split("|")[0]) > now - 86400]
+    return out
+
+
+def _push_sender():
+    try:
+        from pywebpush import webpush, WebPushException
+    except ImportError:
+        _push["error"] = "pywebpush not installed"
+        return
+    subs, subs_at = [], 0
+    first = not PUSH_STATE.exists()
+    try:
+        mem = json.loads(PUSH_STATE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        mem = {}
+    mem.setdefault("syms", {}); mem.setdefault("eps", [])
+    while True:
+        time.sleep(PUSH_SECS)
+        try:
+            if not VAPID_KEY.exists():
+                continue
+            cfg = json.loads(PHONE_CFG.read_text(encoding="utf-8"))
+            if time.time() - subs_at > 60:
+                res = _relay(cfg, {"secret": cfg["secret"], "subs": True})
+                if res.get("ok"):
+                    subs, subs_at = res["subs"], time.time()
+                    _push["subs"] = len(subs)
+            msgs = []
+            now = int(time.time())
+            for st in overview()["symbols"]:
+                if st.get("stale"):
+                    continue
+                old = mem["syms"].setdefault(st["symbol"], {})
+                new_sym = not old
+                ev = _events(st, old, now)
+                if not first and not new_sym:              # first look at a symbol only records its state
+                    msgs += [(t, b, st["symbol"]) for t, b in ev]
+            first = False
+            drop = []
+            for sub in subs:
+                todo = list(msgs)
+                if sub["endpoint"] not in mem["eps"]:
+                    todo.insert(0, ("FIFTO SMC alerts ON ✅", "You will get sweeps, entries, results and news here.", ""))
+                for title, body, sym in todo:
+                    try:
+                        webpush(sub, json.dumps({"title": title, "body": body, "sym": sym, "tag": f"{sym}-{title}"}),
+                                vapid_private_key=str(VAPID_KEY), ttl=1800,
+                                vapid_claims={"sub": "https://harikriz97.github.io/smc-desk/"}, headers={"Urgency": "high"})
+                        _push["sent"] += 1
+                    except WebPushException as e:
+                        code = getattr(e.response, "status_code", 0)
+                        if code in (404, 410):
+                            drop.append(sub["endpoint"])
+                            break
+                        _push["error"] = f"push {code}"
+                if sub["endpoint"] not in mem["eps"] and sub["endpoint"] not in drop:
+                    mem["eps"].append(sub["endpoint"])
+            if drop:
+                _relay(cfg, {"secret": cfg["secret"], "drop": drop})
+                subs = [s for s in subs if s["endpoint"] not in drop]
+                mem["eps"] = [e for e in mem["eps"] if e not in drop]
+            PUSH_STATE.write_text(json.dumps(mem), encoding="utf-8")
+        except FileNotFoundError:
+            pass
+        except Exception as e:                           # noqa: BLE001 - never log keys / endpoints
+            _push["error"] = type(e).__name__
+
+
+threading.Thread(target=_push_sender, daemon=True, name="push").start()
+
+
 @app.get("/api/health")
 def health():
     age = time.time() - _cache["refreshed"] if _cache["refreshed"] else None
     return {"mt5_connected": _cache["refreshed"] > 0, "last_refresh_secs_ago": age,
             "phone_last_push_secs_ago": time.time() - _phone["last_ok"] if _phone["last_ok"] else None,
-            "phone_error": _phone["error"]}
+            "phone_error": _phone["error"], "push": _push}
 
 
 app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")

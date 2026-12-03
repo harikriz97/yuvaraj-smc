@@ -17,3 +17,5 @@ app/phone/phone_config.json
 app/phone/.clasp.json
 app/phone/site/
 app/phone/PHONE_QR.html
+app/phone/vapid_private.pem
+app/phone/push_state.json

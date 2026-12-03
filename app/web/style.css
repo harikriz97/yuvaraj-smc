@@ -301,6 +301,19 @@ td.r, th.r { text-align: right; }
   .card.enter { animation-duration: .35s; animation-delay: calc(min(var(--i, 0), 6) * 30ms); }
 }
 
+/* push alerts bell + toast */
+.bell { margin-left: auto; width: 38px; height: 38px; flex: none; display: grid; place-items: center; border-radius: 12px; cursor: pointer;
+  background: var(--glass); border: 1px solid var(--stroke); color: var(--muted); transition: all .2s var(--ease); }
+.bell svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.bell.on { color: var(--green-2); background: var(--green-bg); border-color: rgba(34, 197, 94, .35); }
+.bell.on svg { fill: currentColor; }
+.bell.busy { opacity: .5; }
+.bell + .acct { margin-left: 0; }
+#toast { position: fixed; z-index: 60; left: 50%; top: calc(70px + env(safe-area-inset-top)); transform: translate(-50%, -20px); opacity: 0;
+  max-width: calc(100vw - 32px); padding: 11px 16px; border-radius: 14px; background: #1b1f2a; border: 1px solid var(--stroke-2);
+  font-size: 13px; box-shadow: 0 14px 40px -10px rgba(0, 0, 0, .8); transition: all .3s var(--ease); pointer-events: none; }
+#toast.show { opacity: 1; transform: translate(-50%, 0); }
+
 /* ============ opening screen ============ */
 #splash { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; cursor: pointer;
   background: radial-gradient(60vmax 60vmax at 50% 40%, #121a2b, #07090d 70%);

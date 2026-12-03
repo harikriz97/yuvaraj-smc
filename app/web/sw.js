@@ -1,7 +1,7 @@
 // SMC Desk service worker: makes the app installable and opens the shell instantly.
 // Live data (/api/... on the laptop, the Apps Script relay on the phone) always comes from the network.
-const CACHE = "smc-desk-v9";
-const SHELL = ["./", "index.html", "style.css?v=7", "app.js?v=7", "vendor/lightweight-charts.js",
+const CACHE = "smc-desk-v10";
+const SHELL = ["./", "index.html", "style.css?v=10", "app.js?v=10", "vendor/lightweight-charts.js",
   "icon.svg", "icon-192.png", "icon-512.png", "manifest.json"];
 
 self.addEventListener("install", (e) => {
@@ -23,4 +23,24 @@ self.addEventListener("fetch", (e) => {
       .then((r) => { const copy = r.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); return r; })
       .catch(() => caches.match(e.request).then((r) => r || caches.match("./")))
   );
+});
+
+// push alerts from the laptop (sweep / steps / entry / result / news)
+self.addEventListener("push", (e) => {
+  let d = {};
+  try { d = e.data.json(); } catch (x) { d = { title: "FIFTO SMC", body: e.data ? e.data.text() : "" }; }
+  e.waitUntil(self.registration.showNotification(d.title || "FIFTO SMC", {
+    body: d.body || "", icon: "icon-192.png", badge: "icon-192.png", tag: d.tag || undefined, renotify: !!d.tag,
+    vibrate: [200, 100, 200], data: { sym: d.sym || "" },
+  }));
+});
+
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  const sym = e.notification.data && e.notification.data.sym;
+  const url = new URL(sym ? "./#/s/" + encodeURIComponent(sym) : "./", self.registration.scope).href;
+  e.waitUntil(clients.matchAll({ type: "window", includeUncontrolled: true }).then((cs) => {
+    for (const c of cs) if (c.url.startsWith(self.registration.scope) && "focus" in c) return c.focus().then((w) => w.navigate(url));
+    return clients.openWindow(url);
+  }));
 });

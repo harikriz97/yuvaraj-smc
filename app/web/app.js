@@ -509,3 +509,59 @@ route();
 
 // installable app (Chrome needs a service worker; works on https or localhost)
 if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("sw.js").catch(() => {});
+
+// ---------- phone push alerts (bell in the header) ----------
+function toast(msg) {
+  let t = $("#toast");
+  if (!t) { t = document.createElement("div"); t.id = "toast"; document.body.appendChild(t); }
+  t.textContent = msg; t.classList.add("show");
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 4000);
+}
+function b64u(s) {
+  s = s.replace(/-/g, "+").replace(/_/g, "/");
+  return Uint8Array.from(atob(s + "===".slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
+}
+async function relayPost(body) {
+  return (await fetch(relay.u, { method: "POST", body: JSON.stringify(body), credentials: "omit", cache: "no-store" })).json();
+}
+async function bellState() {
+  const reg = await navigator.serviceWorker.ready, sub = await reg.pushManager.getSubscription();
+  const on = !!sub && Notification.permission === "granted";
+  $("#bell").classList.toggle("on", on);
+  $("#bell").setAttribute("aria-label", on ? "Alerts on" : "Turn alerts on");
+  return on ? sub : null;
+}
+async function toggleBell() {
+  const b = $("#bell");
+  if (b.classList.contains("busy")) return;
+  b.classList.add("busy");
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (sub && Notification.permission === "granted") {
+      await relayPost({ view: relay.k, unsub: sub.endpoint });
+      await sub.unsubscribe();
+      toast("Alerts off");
+    } else {
+      if (!relay) throw new Error("Scan the QR code from the laptop first.");
+      if (await Notification.requestPermission() !== "granted") throw new Error("Notifications are blocked – allow them in Chrome ⋮ › Settings › Site settings.");
+      const s = await loadSnap();
+      if (!s.vapid) throw new Error("Laptop has not shared the alert key yet – try again in a minute.");
+      sub = sub || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(s.vapid) });
+      const j = await relayPost({ view: relay.k, sub: sub.toJSON() });
+      if (!j.ok) throw new Error("Could not register: " + j.error);
+      toast("Alerts on ✅ – a test alert arrives within a minute");
+    }
+  } catch (e) { toast(e.message); }
+  b.classList.remove("busy");
+  bellState().catch(() => {});
+}
+if (REMOTE && "PushManager" in window && "Notification" in window && "serviceWorker" in navigator) {
+  const b = document.createElement("button");
+  b.id = "bell"; b.className = "bell"; b.type = "button";
+  b.innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 22a2 2 0 0 0 2-2h-4a2 2 0 0 0 2 2z"/><path d="M18 16V11a6 6 0 1 0-12 0v5l-2 2h16z"/></svg>`;
+  b.onclick = toggleBell;
+  $("#acct").before(b);
+  // keep the relay's copy of this phone's subscription fresh (once per launch)
+  bellState().then((sub) => { if (sub && relay) relayPost({ view: relay.k, sub: sub.toJSON() }).catch(() => {}); }).catch(() => {});
+}
