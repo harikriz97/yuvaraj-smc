@@ -389,3 +389,6 @@ function route() {
 }
 window.addEventListener("hashchange", route);
 route();
+
+// installable app (Chrome needs a service worker; works on https or localhost)
+if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => {});
