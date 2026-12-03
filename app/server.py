@@ -397,7 +397,7 @@ def _push_sender():
                     try:
                         webpush(sub, json.dumps({"title": title, "body": body, "sym": sym, "tag": f"{sym}-{title}"}),
                                 vapid_private_key=str(VAPID_KEY), ttl=1800,
-                                vapid_claims={"sub": "https://harikriz97.github.io/smc-desk/"}, headers={"Urgency": "high"})
+                                vapid_claims={"sub": "mailto:alerts@fifto-smc.invalid"}, headers={"Urgency": "high"})
                         _push["sent"] += 1
                     except WebPushException as e:
                         code = getattr(e.response, "status_code", 0)
