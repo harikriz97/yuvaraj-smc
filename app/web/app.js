@@ -59,7 +59,7 @@ async function loadSnap() {
 
 // chart candles live in their own relay blob (updated once a minute), fetched only for the pair page
 let cand = null, candAt = 0, candLoading = null;
-async function loadCandles() {
+async function relayCandles() {
   if (cand && Date.now() - candAt < 30000) return cand;
   if (!candLoading) candLoading = (async () => {
     try {
@@ -82,7 +82,7 @@ async function api(path) {
   if (u.pathname.endsWith("/api/overview")) return { ...s.overview, now: Math.floor(Date.now() / 1000), snap_ts: s.ts };
   if (u.pathname.endsWith("/api/trades")) { if (!s.trades) throw new Error("Trades not available yet."); return s.trades; }
   if (u.pathname.endsWith("/api/candles")) {
-    const c = ((await loadCandles()) || {})[q.get("symbol")] || {}, tf = q.get("tf");
+    const c = ((await relayCandles()) || {})[q.get("symbol")] || {}, tf = q.get("tf");
     const bars = (c[tf] || []).map(([time, open, high, low, close]) => ({ time, open, high, low, close }));
     return { bars: q.get("count") && +q.get("count") < 10 ? bars.slice(-3) : bars, prev4h: c.prev4h || null };
   }
@@ -420,6 +420,7 @@ async function showDetail(sym) {
     try { await loadCandles(sym, true); } catch (e) { banner(e.message); }
     overlays(ctx, state.overview?.symbols.find((x) => x.symbol === sym));
   });
+  if (state.overview) renderDetailInfo(sym);          // setup / trade / news at once, chart fills in after
   try { await loadCandles(sym, true); } catch (e) { banner(e.message); }
   every(2000, async () => {
     await loadOverview();
