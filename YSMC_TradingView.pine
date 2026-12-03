@@ -1,0 +1,339 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0
+// Yuvaraj SMC strategy  —  4H sweep  >  15M OB+FVG touch  >  5M close  >  1M OB entry
+// USE ON A 1-MINUTE CHART (the 4H / 15M / 5M parts are pulled with request.security).
+//
+// 1) 4H sweep : a 1M candle CLOSES beyond the previous 4H candle's high/low
+//               close above prev 4H HIGH -> BEARISH setup, close below prev 4H LOW -> BULLISH setup
+//               (first close per side per 4H candle; the setup lives only inside that 4H candle
+//               unless the trade was already filled)
+// 2) 15M OB   : OB candle (any colour) with body < 50% of its range, next candle displaces beyond it,
+//               FVG right after it. Must already exist when the sweep happens, must be FRESH
+//               (not touched before the sweep's 4H candle started) and never traded through.
+//               Step 2 = first touch inside the sweep's 4H candle.
+// 3) 5M close : a 5M candle closes back beyond the OB (above for buys / below for sells),
+//               after the sweep, after the OB candle and after the touch.
+// 4) 1M entry : the most EXTREME 1M OB+FVG formed from the 15M OB candle up to the 5M close
+//               (fallback: the first 1M OB+FVG after the 5M close). Limit at its edge
+//               (buy at its high / sell at its low), only after the 5M close.
+//               SL = beyond the 15M OB + buffer, TP = RR x risk.
+// 5) Result   : TP / SL hit, shown as a TradingView-style position box.
+//@version=5
+indicator("Yuvaraj SMC: 4H Sweep > 15M OB > 5M > 1M Entry", shorttitle = "YSMC", overlay = true,
+     max_boxes_count = 500, max_lines_count = 500, max_labels_count = 500)
+
+// ───────────────────────── Inputs
+rr      = input.float(2.0, "Target (R multiple)", minval = 0.5, step = 0.5)
+bufPct  = input.float(10.0, "SL buffer beyond 15M OB (% of OB size)", minval = 0.0)
+sprTk   = input.int(20, "Spread cushion (ticks) added to SL", minval = 0, tooltip = "Chart prices are Bid. A SELL stop triggers on Ask (Bid + spread), so keep a few spreads of room. 20 ticks = 2 pips on 5-digit FX, 0.20 on gold.")
+tz      = input.string("Asia/Kolkata", "Time zone for panel / alerts")
+showBG  = input.bool(true, "Colour background while the sweep's 4H candle runs")
+cBull   = input.color(color.new(#089981, 88), "Bullish background")
+cBear   = input.color(color.new(#F23645, 88), "Bearish background")
+cOB     = input.color(color.new(#2962FF, 80), "Selected 15M OB box")
+showAll = input.bool(true, "Show all live 15M OB+FVG zones")
+cBullOB = input.color(color.new(#2962FF, 85), "Bullish OB zone")
+cBearOB = input.color(color.new(#FF9800, 85), "Bearish OB zone")
+cPro    = input.color(color.new(#089981, 75), "Position: profit zone")
+cLoss   = input.color(color.new(#F23645, 75), "Position: loss zone")
+
+MS1  = 60000
+MS15 = 15 * MS1
+
+fmt(t) => na(t) ? "-" : str.format_time(t, "dd MMM HH:mm", tz)
+px(p)  => str.tostring(p, format.mintick)
+
+// ───────────────────────── Higher-timeframe data (non-repainting: values of CLOSED bars only)
+[pH, pL] = request.security(syminfo.tickerid, "240", [high[1], low[1]], lookahead = barmerge.lookahead_on)
+h4Open   = request.security(syminfo.tickerid, "240", time, lookahead = barmerge.lookahead_on)
+
+f15() =>
+    rng   = high[3] - low[3]
+    small = rng > 0 and math.abs(open[3] - close[3]) < 0.5 * rng
+    bOB   = small and low[1] > high[3] and close[2] > high[3] and close[2] > open[2]
+    sOB   = small and high[1] < low[3] and close[2] < low[3] and close[2] < open[2]
+    [bOB, sOB, high[3], low[3], time[3], time]
+[ob15Bull, ob15Bear, ob15Top, ob15Bot, ob15T, ob15Conf] = request.security(syminfo.tickerid, "15", f15(), lookahead = barmerge.lookahead_on)
+
+[c5, t5open] = request.security(syminfo.tickerid, "5", [close[1], time], lookahead = barmerge.lookahead_on)
+
+// ───────────────────────── 15M OB store
+var array<float> oTop   = array.new_float()
+var array<float> oBot   = array.new_float()
+var array<int>   oT     = array.new_int()
+var array<int>   oConf  = array.new_int()
+var array<int>   oDir   = array.new_int()
+var array<bool>  oDead  = array.new_bool()
+var array<int>   oTouch = array.new_int()
+var array<box>   oBox   = array.new_box()
+
+if (ob15Bull or ob15Bear) and ob15Conf != nz(ob15Conf[1])
+    array.push(oTop, ob15Top)
+    array.push(oBot, ob15Bot)
+    array.push(oT, ob15T)
+    array.push(oConf, ob15Conf)
+    array.push(oDir, ob15Bull ? 1 : -1)
+    array.push(oDead, false)
+    array.push(oTouch, -1)
+    array.push(oBox, showAll ? box.new(ob15T, ob15Top, ob15Conf, ob15Bot, xloc = xloc.bar_time, extend = extend.right,
+         bgcolor = ob15Bull ? cBullOB : cBearOB, border_color = color.new(ob15Bull ? #2962FF : #FF9800, 50),
+         text = "15M OB", text_size = size.tiny, text_color = color.new(ob15Bull ? #2962FF : #FF9800, 30),
+         text_halign = text.align_left, text_valign = text.align_top) : na)
+    if array.size(oTop) > 150
+        array.shift(oTop)
+        array.shift(oBot)
+        array.shift(oT)
+        array.shift(oConf)
+        array.shift(oDir)
+        array.shift(oDead)
+        array.shift(oTouch)
+        box.delete(array.shift(oBox))
+
+// ───────────────────────── State
+var int   curLeg = na
+var bool  doneH  = false
+var bool  doneL  = false
+
+var int   swDir  = 0
+var int   swTime = na
+var int   swLeg  = na
+var float swLvl  = na
+
+var float sTop   = na
+var float sBot   = na
+var int   sT     = na
+var int   sTouch = na
+var int   t5     = na
+var float t5c    = na
+var float ePx    = na
+var float slPx   = na
+var float tpPx   = na
+var int   eFill  = na
+var int   outcome = 0
+var int   outT   = na
+
+var array<float> cTop  = array.new_float()
+var array<float> cBot  = array.new_float()
+var array<int>   cT    = array.new_int()
+var array<int>   cConf = array.new_int()
+var array<bool>  cDead = array.new_bool()
+
+var box   bOB    = na
+var line  lPlan  = na
+var box   bPro   = na
+var box   bLoss  = na
+var line  lLvl   = na
+
+tradeLive = not na(eFill) and outcome == 0
+
+// 1M OB+FVG on this (1-minute) chart
+rng1   = high[2] - low[2]
+small1 = rng1 > 0 and math.abs(open[2] - close[2]) < 0.5 * rng1
+m1Bull = small1 and low > high[2] and close[1] > high[2] and close[1] > open[1]
+m1Bear = small1 and high < low[2] and close[1] < low[2] and close[1] < open[1]
+
+if barstate.isconfirmed
+    // ── new 4H candle: reset sweep flags, expire an unfilled setup
+    if na(curLeg) or h4Open != curLeg
+        curLeg := h4Open
+        doneH  := false
+        doneL  := false
+        if swDir != 0 and (na(eFill) or outcome != 0)
+            swDir := 0
+            sT    := na
+            t5    := na
+            ePx   := na
+            eFill := na
+            outcome := 0
+
+    // ── 15M OB status (wick through = dead, first touch time)
+    if array.size(oTop) > 0
+        for i = 0 to array.size(oTop) - 1
+            if not array.get(oDead, i) and time >= array.get(oConf, i)
+                bool died = false
+                bool touched = false
+                if array.get(oDir, i) == 1
+                    if low < array.get(oBot, i)
+                        died := true
+                    else if low <= array.get(oTop, i) and array.get(oTouch, i) == -1
+                        touched := true
+                else
+                    if high > array.get(oTop, i)
+                        died := true
+                    else if high >= array.get(oBot, i) and array.get(oTouch, i) == -1
+                        touched := true
+                if died
+                    array.set(oDead, i, true)
+                    box.delete(array.get(oBox, i))                 // traded through -> gone
+                if touched
+                    array.set(oTouch, i, time)
+                    bx = array.get(oBox, i)
+                    if not na(bx)
+                        box.set_bgcolor(bx, color.new(array.get(oDir, i) == 1 ? #2962FF : #FF9800, 94))   // touched = not fresh
+
+    // ── 1) 4H sweep: 1M close beyond the previous 4H high / low
+    int nd = 0
+    if not na(pL) and not doneL and close < pL
+        doneL := true
+        nd := 1
+    if not na(pH) and not doneH and close > pH
+        doneH := true
+        nd := -1
+    if nd != 0 and not tradeLive
+        swDir  := nd
+        swTime := time
+        swLeg  := curLeg
+        swLvl  := nd == 1 ? pL : pH
+        sT     := na
+        sTouch := na
+        t5     := na
+        ePx    := na
+        eFill  := na
+        outcome := 0
+        array.clear(cTop)
+        array.clear(cBot)
+        array.clear(cT)
+        array.clear(cConf)
+        array.clear(cDead)
+        lLvl := line.new(time, swLvl, time + 4 * 60 * MS1, swLvl, xloc = xloc.bar_time, color = nd == 1 ? #089981 : #F23645, style = line.style_dotted)
+        label.new(time, nd == 1 ? low : high, nd == 1 ? "Bullish sweep" : "Bearish sweep", xloc = xloc.bar_time,
+             style = nd == 1 ? label.style_label_up : label.style_label_down, color = nd == 1 ? #089981 : #F23645,
+             textcolor = color.white, size = size.tiny)
+        alert(syminfo.ticker + (nd == 1 ? " BULLISH" : " BEARISH") + " 4H sweep " + fmt(time + MS1) + " | prev 4H " + (nd == 1 ? "low " : "high ") + px(swLvl), alert.freq_once_per_bar_close)
+
+    // ── 2) 15M OB: existed before the sweep, fresh, alive, touched inside the sweep's 4H candle
+    if swDir != 0 and na(sT) and array.size(oTop) > 0
+        int best = -1
+        for i = 0 to array.size(oTop) - 1
+            tch = array.get(oTouch, i)
+            if array.get(oDir, i) == swDir and not array.get(oDead, i) and array.get(oConf, i) <= swTime + MS1 and tch != -1 and tch >= swLeg
+                if best == -1
+                    best := i
+                else if swDir == 1 and array.get(oTop, i) > array.get(oTop, best)
+                    best := i
+                else if swDir == -1 and array.get(oBot, i) < array.get(oBot, best)
+                    best := i
+        if best != -1
+            sTop   := array.get(oTop, best)
+            sBot   := array.get(oBot, best)
+            sT     := array.get(oT, best)
+            sTouch := array.get(oTouch, best)
+            bOB := box.new(sT, sTop, time, sBot, xloc = xloc.bar_time, bgcolor = cOB, border_color = color.new(#2962FF, 30),
+                 text = "15M OB", text_size = size.tiny, text_color = #2962FF, text_halign = text.align_left, text_valign = text.align_top)
+            alert(syminfo.ticker + " 15M OB touched " + px(sBot) + " - " + px(sTop) + " at " + fmt(sTouch), alert.freq_once_per_bar_close)
+
+    // ── 3) 5M close back beyond the OB
+    if not na(sT) and na(t5) and t5open != t5open[1]
+        if t5open > math.max(swTime + MS1, math.max(sT + MS15, sTouch))
+            if (swDir == 1 and c5 > sTop) or (swDir == -1 and c5 < sBot)
+                t5  := t5open
+                t5c := c5
+                label.new(t5open - 5 * MS1, c5, "5M close ✓", xloc = xloc.bar_time, style = label.style_none,
+                     textcolor = #2962FF, size = size.tiny)
+                alert(syminfo.ticker + " 5M closed " + (swDir == 1 ? "above" : "below") + " OB at " + fmt(t5open) + " @ " + px(c5), alert.freq_once_per_bar_close)
+
+    // ── collect 1M OB+FVG candidates (from the 15M OB candle on), and kill broken ones
+    if not na(sT) and na(eFill) and time[2] >= sT and ((swDir == 1 and m1Bull) or (swDir == -1 and m1Bear))
+        array.push(cTop, high[2])
+        array.push(cBot, low[2])
+        array.push(cT, time[2])
+        array.push(cConf, time + MS1)
+        array.push(cDead, false)
+    if na(eFill) and array.size(cTop) > 0
+        for i = 0 to array.size(cTop) - 1
+            if not array.get(cDead, i) and time + MS1 > array.get(cConf, i)
+                if (swDir == 1 and close < array.get(cBot, i)) or (swDir == -1 and close > array.get(cTop, i))
+                    array.set(cDead, i, true)
+
+    // ── 4) entry plan + fill (only after the 5M close)
+    if not na(t5) and na(eFill) and array.size(cTop) > 0
+        int pick = -1
+        for i = 0 to array.size(cTop) - 1            // most extreme, formed up to the 5M close
+            if not array.get(cDead, i) and array.get(cConf, i) <= t5
+                if pick == -1
+                    pick := i
+                else if swDir == 1 and array.get(cBot, i) < array.get(cBot, pick)
+                    pick := i
+                else if swDir == -1 and array.get(cTop, i) > array.get(cTop, pick)
+                    pick := i
+        if pick == -1                                 // fallback: first one after the 5M close
+            for i = 0 to array.size(cTop) - 1
+                if pick == -1 and not array.get(cDead, i) and array.get(cT, i) >= t5
+                    pick := i
+        if pick != -1
+            buf  = bufPct / 100.0 * (sTop - sBot) + sprTk * syminfo.mintick
+            ePx  := swDir == 1 ? array.get(cTop, pick) : array.get(cBot, pick)
+            slPx := swDir == 1 ? sBot - buf : sTop + buf
+            tpPx := swDir == 1 ? ePx + rr * (ePx - slPx) : ePx - rr * (slPx - ePx)
+            if na(lPlan)
+                lPlan := line.new(time, ePx, time + 30 * MS1, ePx, xloc = xloc.bar_time, color = color.gray, style = line.style_dashed)
+            else
+                line.set_xy1(lPlan, time, ePx)
+                line.set_xy2(lPlan, time + 30 * MS1, ePx)
+            if time >= t5 and ((swDir == 1 and low <= ePx) or (swDir == -1 and high >= ePx))
+                eFill := time
+                line.delete(lPlan)
+                lPlan := na
+                bPro  := box.new(time, ePx, time + MS1, tpPx, xloc = xloc.bar_time, bgcolor = cPro, border_color = color.new(#089981, 40),
+                     text = "Target " + px(tpPx), text_size = size.tiny, text_halign = text.align_left)
+                bLoss := box.new(time, ePx, time + MS1, slPx, xloc = xloc.bar_time, bgcolor = cLoss, border_color = color.new(#F23645, 40),
+                     text = "Stop " + px(slPx), text_size = size.tiny, text_halign = text.align_left)
+                label.new(time, ePx, (swDir == 1 ? "LONG " : "SHORT ") + px(ePx), xloc = xloc.bar_time,
+                     style = swDir == 1 ? label.style_label_up : label.style_label_down, color = swDir == 1 ? #089981 : #F23645,
+                     textcolor = color.white, size = size.tiny)
+                alert("ENTRY " + (swDir == 1 ? "BUY " : "SELL ") + syminfo.ticker + " @ " + px(ePx) + " SL " + px(slPx) + " TP " + px(tpPx) + " " + fmt(time), alert.freq_once_per_bar_close)
+
+    // ── 5) running trade: extend boxes, detect SL / TP (SL first if both in one bar)
+    if not na(eFill) and outcome == 0 and time > eFill
+        hitSL = swDir == 1 ? low <= slPx : high >= slPx
+        hitTP = swDir == 1 ? high >= tpPx : low <= tpPx
+        if hitSL
+            outcome := -1
+            outT := time
+        else if hitTP
+            outcome := 1
+            outT := time
+        box.set_right(bPro, time + MS1)
+        box.set_right(bLoss, time + MS1)
+        if outcome != 0
+            label.new(time, outcome == 1 ? tpPx : slPx, outcome == 1 ? "TP +" + str.tostring(rr) + "R" : "SL -1R", xloc = xloc.bar_time,
+                 style = label.style_label_left, color = outcome == 1 ? #089981 : #F23645, textcolor = color.white, size = size.tiny)
+            alert(syminfo.ticker + (outcome == 1 ? " TP hit +" + str.tostring(rr) + "R" : " SL hit -1R") + " " + fmt(time), alert.freq_once_per_bar_close)
+
+    // keep the selected OB box growing while the setup is alive
+    if not na(bOB) and not na(sT) and (na(eFill) or outcome == 0)
+        box.set_right(bOB, time + MS1)
+
+// ───────────────────────── Background while the sweep's 4H candle runs
+bgcolor(showBG and swDir != 0 and h4Open == swLeg ? (swDir == 1 ? cBull : cBear) : na)
+
+// ───────────────────────── Panel
+var table tb = table.new(position.bottom_right, 1, 8, bgcolor = color.new(color.white, 10), border_width = 0)
+if barstate.islast
+    dirTxt = swDir == 1 ? "BULLISH" : swDir == -1 ? "BEARISH" : ""
+    // debug: what the OB search sees for the current sweep
+    int nLive = 0
+    int nDir  = 0
+    int nPre  = 0
+    int nFresh = 0
+    if array.size(oTop) > 0
+        for i = 0 to array.size(oTop) - 1
+            if not array.get(oDead, i)
+                nLive += 1
+                if swDir != 0 and array.get(oDir, i) == swDir
+                    nDir += 1
+                    if array.get(oConf, i) <= swTime + MS1
+                        nPre += 1
+                        tch = array.get(oTouch, i)
+                        if tch == -1 or tch >= swLeg
+                            nFresh += 1
+    table.cell(tb, 0, 7, "OBs live " + str.tostring(nLive) + " | sweep dir " + str.tostring(nDir) + " | before sweep " + str.tostring(nPre) + " | fresh " + str.tostring(nFresh),
+         text_color = color.gray, text_size = size.tiny, text_halign = text.align_left)
+    table.cell(tb, 0, 0, "YSMC  " + syminfo.ticker + (timeframe.in_seconds() != 60 ? "   (use 1m chart!)" : ""), text_color = color.black, text_size = size.small, text_halign = text.align_left)
+    table.cell(tb, 0, 1, swDir != 0 ? "✅ 4H sweep " + dirTxt + " " + fmt(swTime + MS1) + "  lvl " + px(swLvl) : "⬜ 4H sweep: waiting", text_color = swDir == 1 ? #089981 : swDir == -1 ? #F23645 : color.gray, text_size = size.small, text_halign = text.align_left)
+    table.cell(tb, 0, 2, not na(sT) ? "✅ 15M OB " + px(sBot) + "-" + px(sTop) + " touch " + fmt(sTouch) : "⬜ 15M OB+FVG touch", text_color = color.black, text_size = size.small, text_halign = text.align_left)
+    table.cell(tb, 0, 3, not na(t5) ? "✅ 5M close " + fmt(t5) + " @ " + px(t5c) : "⬜ 5M close beyond OB", text_color = color.black, text_size = size.small, text_halign = text.align_left)
+    e4 = not na(eFill) ? "✅ ENTRY " + (swDir == 1 ? "BUY " : "SELL ") + px(ePx) + " " + fmt(eFill) : not na(ePx) and not na(t5) ? "⏳ " + (swDir == 1 ? "BUY" : "SELL") + " limit " + px(ePx) : "⬜ 1M OB entry"
+    table.cell(tb, 0, 4, e4, text_color = color.black, text_size = size.small, text_halign = text.align_left)
+    table.cell(tb, 0, 5, not na(ePx) ? "SL " + px(slPx) + "   TP " + px(tpPx) + "  (1:" + str.tostring(rr) + ")" : "", text_color = color.gray, text_size = size.small, text_halign = text.align_left)
+    r5 = outcome == 1 ? "🏆 TP hit +" + str.tostring(rr) + "R " + fmt(outT) : outcome == -1 ? "❌ SL hit -1R " + fmt(outT) : tradeLive ? "⏳ trade running" : ""
+    table.cell(tb, 0, 6, r5, text_color = outcome == 1 ? #089981 : outcome == -1 ? #F23645 : color.gray, text_size = size.small, text_halign = text.align_left)

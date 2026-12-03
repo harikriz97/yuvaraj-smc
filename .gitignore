@@ -1,0 +1,11 @@
+# secrets / machine-specific
+.env
+*.chr
+backup_mt5_profile/
+
+# build / runtime output
+*.ex5
+*.log
+__pycache__/
+*.pyc
+*.png
