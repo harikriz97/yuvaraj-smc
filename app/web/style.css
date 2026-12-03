@@ -120,11 +120,18 @@ main { padding: 20px; max-width: 1440px; margin: 0 auto; }
 
 .row { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
 .sym { font-weight: 800; font-size: 16.5px; letter-spacing: -.3px; }
-.chead { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
-.chead .left { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; }
-.chead .right { margin-left: auto; display: flex; flex-direction: column; align-items: flex-end; gap: 5px; }
-.chead .price { margin-left: 0; padding: 1px 0; font-size: 16px; line-height: 22px; }
-.chead .right .chg { line-height: 16px; }
+.chead { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.chead .right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.chead .chg { min-width: 58px; text-align: center; }
+/* upcoming news colours the whole card: red = high impact, orange = medium */
+.card.n-hi { --n: var(--red); border-color: rgba(244, 63, 94, .55); box-shadow: inset 3px 0 0 var(--red); }
+.card.n-md { --n: var(--orange); border-color: rgba(245, 158, 11, .5); box-shadow: inset 3px 0 0 var(--orange); }
+.card.n-hi::before, .card.n-md::before { display: none; }
+.card.idle.n-hi, .card.idle.n-md { opacity: .9; }
+.trk { display: flex; align-items: center; gap: 10px; }
+.trk .track { flex: 1; }
+.trk .stage { font-size: 11px; color: var(--c); font-weight: 600; white-space: nowrap; }
+.chead .price { margin-left: 0; padding: 0; font-size: 15px; }
 .price { margin-left: auto; font-size: 15px; font-weight: 600; padding: 1px 6px; border-radius: 6px; }
 .price.flash-up { animation: flashUp .9s ease-out; }
 .price.flash-down { animation: flashDown .9s ease-out; }
@@ -144,9 +151,9 @@ main { padding: 20px; max-width: 1440px; margin: 0 auto; }
 .tag .live { width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: breathe 1.4s infinite; }
 
 /* step tracker */
-.track { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.track { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
 .st { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.st i { display: block; height: 6px; border-radius: 4px; background: rgba(255, 255, 255, .07); overflow: hidden; position: relative; }
+.st i { display: block; height: 5px; border-radius: 4px; background: rgba(255, 255, 255, .07); overflow: hidden; position: relative; }
 .st.done i { background: var(--c); box-shadow: 0 0 10px -2px var(--glow); }
 .st.cur i::after { content: ""; position: absolute; inset: 0;
   background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .55), transparent); background-size: 200% 100%;
@@ -260,7 +267,26 @@ td.r, th.r { text-align: right; }
   .tabs a { flex: 1; flex-direction: column; gap: 3px; padding: 8px 0; font-size: 11px; justify-content: center; border-radius: 16px; }
   .tabs svg { width: 21px; height: 21px; }
   main { padding: 14px 14px calc(100px + env(safe-area-inset-bottom)); }
-  .grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .grid { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .card { padding: 11px 12px; gap: 8px; border-radius: 14px; }
+  .sym { font-size: 15px; }
+  .tag { font-size: 9.5px; padding: 2px 7px; }
+  .chead .chg { min-width: 54px; font-size: 11px; padding: 2px 5px; }
+  .meta { font-size: 11.5px; }
+  .news { padding: 5px 9px; font-size: 11.5px; }
+  .plan div { padding: 6px 8px; font-size: 12px; }
+  /* summary: one compact row of 4 */
+  .summary { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; }
+  .tile { padding: 9px 8px; border-radius: 12px; }
+  .tile .lbl { font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tile .val, .tile .val[style] { font-size: 14px !important; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; letter-spacing: -.3px; }
+  .tile .val .small { font-size: 10px; }
+  .tile .sub { display: none; }
+  .bar { gap: 6px; margin-bottom: 10px; flex-wrap: nowrap; }
+  .bar .seg { flex: 1; }
+  .chip { flex: 1; text-align: center; padding: 6px 4px; font-size: 12px; }
+  .chip b { margin-left: 2px; }
+  .bar .spacer, .bar .clock { display: none; }
   .tile .val { font-size: 19px; }
   .dhead .sym { font-size: 22px; }
   .chartbox { height: 340px; }

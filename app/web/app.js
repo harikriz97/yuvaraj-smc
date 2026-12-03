@@ -139,7 +139,7 @@ function nextNews(s, now) {
 function tracker(step) {
   return `<div class="track">${STEP_NAMES.map((n, i) => {
     const cls = i < step ? (i === step - 1 ? "done cur" : "done") : i === step ? "next" : "";
-    return `<div class="st ${cls}"><i></i><span>${n}</span></div>`;
+    return `<div class="st ${cls}"><i></i></div>`;
   }).join("")}</div>`;
 }
 
@@ -150,12 +150,18 @@ function newsChip(n, now) {
     <span class="txt">${esc(n.cur)} ${esc(n.name)}</span><span class="when num">${fmtIST(n.t)} · ${until(n.t, now)}</span></div>`;
 }
 
+// compact card: one line for idle pairs, three for live setups; border colour = upcoming news (red / orange)
 function card(s, now, i, enter) {
   const info = setupInfo(s);
   const step = s.active ? Math.min(s.step, 4) : 0;
+  const nn = nextNews(s, now);
+  const news = nn && nn.t - now < 6 * 3600 ? nn : null;
+  const ncls = news ? (news.imp === 2 ? "n-hi" : "n-md") : "";
   let body = "";
   if (s.active) {
-    body += `<div class="meta"><span>Sweep <b class="num">${fmtIST(s.sweep + 60)}</b> IST</span><span>Level <b class="num">${px(s.level, s.digits)}</b></span></div>`;
+    const stage = s.step >= 5 ? "Done" : step >= 4 ? "Entry placed" : `Next: ${STEP_NAMES[step]}`;
+    body += `<div class="trk">${tracker(step)}<span class="stage">${stage}</span></div>
+      <div class="meta"><span>Sweep <b class="num">${fmtIST(s.sweep + 60)}</b></span><span>Level <b class="num">${px(s.level, s.digits)}</b></span></div>`;
     if (s.ep > 0 && s.es >= 1)
       body += `<div class="plan num"><div class="e"><span>Entry</span>${px(s.ep, s.digits)}</div><div class="s"><span>Stop</span>${px(s.sl, s.digits)}</div><div class="t"><span>Target</span>${px(s.tp, s.digits)}</div></div>`;
   }
@@ -164,17 +170,13 @@ function card(s, now, i, enter) {
   if (pos) trade = `<span class="tag info">${pos.side} ${pos.volume}</span><span class="num ${pos.profit >= 0 ? "up" : "down"}" style="margin-left:auto;font-weight:700">${money(pos.profit)}</span>`;
   else if (ord) trade = `<span class="tag info">${esc(ord.type)}</span><span class="small num" style="margin-left:auto">@ ${px(ord.price, s.digits)}</span>`;
   else if (s.step >= 5 && s.active) trade = `<span class="small">${/TP/.test(s.lines[4]) ? "🏆" : "❌"} ${esc(s.lines[4])}</span>`;
-  const nn = nextNews(s, now);
   // price + change are filled in by livePrices(), so a tick does not rebuild the card
-  return `<a class="card ${info.cls} ${enter ? "enter" : ""}" style="--i:${i}" data-sym="${esc(s.symbol)}" href="#/s/${encodeURIComponent(s.symbol)}">
-    <div class="chead">
-      <div class="left"><span class="sym">${esc(s.symbol)}</span>${info.tag}</div>
-      <div class="right"><span class="price num"></span><span class="chg num"></span></div>
-    </div>
-    ${tracker(step)}
+  return `<a class="card ${info.cls} ${ncls} ${enter ? "enter" : ""}" style="--i:${i}" data-sym="${esc(s.symbol)}" href="#/s/${encodeURIComponent(s.symbol)}">
+    <div class="chead"><span class="sym">${esc(s.symbol)}</span>${info.tag}
+      <span class="right"><span class="price num"></span><span class="chg num"></span></span></div>
     ${body}
     ${trade ? `<div class="row">${trade}</div>` : ""}
-    ${nn && nn.t - now < 6 * 3600 ? newsChip(nn, now) : ""}
+    ${news ? newsChip(news, now) : ""}
   </a>`;
 }
 
@@ -193,7 +195,7 @@ function summary(o) {
       <div class="sub">${active.filter((s) => s.dir === 1).length} bullish · ${active.filter((s) => s.dir !== 1).length} bearish</div></div>
     <div class="tile"><div class="lbl">Open trades</div><div class="val num ${pos.length ? (pl >= 0 ? "up" : "down") : ""}">${pos.length ? money(pl) : pos.length}</div>
       <div class="sub">${pos.length} positions · ${ords.length} pending</div></div>
-    <div class="tile"><div class="lbl">Next news</div><div class="val num" style="font-size:18px">${news ? until(news.t, now) : "–"}</div>
+    <div class="tile"><div class="lbl">Next news</div><div class="val num" style="font-size:18px">${news ? until(news.t, now).replace(/^in /, "") : "–"}</div>
       <div class="sub">${news ? `${news.imp === 2 ? "🔴" : "🟠"} ${esc(news.cur)} ${esc(news.name)}` : "No red / orange news"}</div></div>
   </div>`;
 }
@@ -203,9 +205,10 @@ function renderDash() {
   if (!o) return;
   const now = o.now;
   let list = [...o.symbols];
-  const rank = (s) => (s.positions?.length ? 100 : 0) + (s.orders?.length ? 50 : 0) + (s.active ? 10 + s.step : 0);
-  list.sort((a, b) => rank(b) - rank(a) || a.symbol.localeCompare(b.symbol));
+  const rank = (s) => (s.positions?.length ? 1000 : 0) + (s.orders?.length ? 500 : 0)
+    + (s.active && s.step < 5 ? 100 + s.step * 20 : 0) + (isNews(s) ? 5 : 0);
   const isNews = (s) => { const n = nextNews(s, now); return n && n.t - now < 3600; };
+  list.sort((a, b) => rank(b) - rank(a) || a.symbol.localeCompare(b.symbol));
   const isTrade = (s) => s.positions?.length || s.orders?.length;
   if (state.filter === "active") list = list.filter((s) => s.active);
   if (state.filter === "trades") list = list.filter(isTrade);
