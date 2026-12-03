@@ -1,7 +1,7 @@
 // SMC Desk service worker: makes the app installable and opens the shell instantly.
 // Live data (/api/... on the laptop, the Apps Script relay on the phone) always comes from the network.
-const CACHE = "smc-desk-v6";
-const SHELL = ["./", "index.html", "style.css?v=6", "app.js?v=6", "vendor/lightweight-charts.js",
+const CACHE = "smc-desk-v7";
+const SHELL = ["./", "index.html", "style.css?v=7", "app.js?v=7", "vendor/lightweight-charts.js",
   "icon.svg", "icon-192.png", "icon-512.png", "manifest.json"];
 
 self.addEventListener("install", (e) => {

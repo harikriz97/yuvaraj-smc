@@ -78,9 +78,27 @@ function every(ms, fn) { fn(); timers.push(setInterval(fn, ms)); }
 function stopTimers() { timers.forEach(clearInterval); timers = []; }
 function banner(msg) { const b = $("#banner"); b.textContent = msg || ""; b.classList.toggle("hidden", !msg); }
 
+// opening screen: stays for its animation, then leaves as soon as data is on screen (max 6 s)
+function hideSplash() {
+  const el = document.getElementById("splash");
+  if (!el || el.classList.contains("out")) return;
+  setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 700); },
+    Math.max(0, (window.__splashUntil || 0) - Date.now()));
+}
+setTimeout(hideSplash, 6000);
+
+// last data from the previous visit: shown at once, no loading screen
+try {
+  const c = REMOTE ? (snap && { ...snap.overview, now: Math.floor(Date.now() / 1000), snap_ts: snap.ts })
+                   : JSON.parse(localStorage.getItem("smc_ov") || "null");
+  if (c && c.symbols) state.overview = c;
+} catch (e) { /* none */ }
+
 async function loadOverview() {
   try {
     state.overview = await api("/api/overview");
+    if (!REMOTE) try { localStorage.setItem("smc_ov", JSON.stringify(state.overview)); } catch (e) { /* quota */ }
+    hideSplash();
     let age = state.overview.mt5_age;
     if (REMOTE) {
       const old = state.overview.now - state.overview.snap_ts;
@@ -433,7 +451,7 @@ function route() {
     return every(10000, async () => { await loadOverview(); renderNews(first); first = false; });
   }
   dashRendered = false;
-  if (!state.overview) $("#view").innerHTML = skeleton();
+  if (state.overview) renderDash(); else $("#view").innerHTML = skeleton();   // cached data first, live data replaces it
   every(2000, async () => { await loadOverview(); renderDash(); });
 }
 window.addEventListener("hashchange", route);

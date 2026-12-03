@@ -12,16 +12,51 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet">
-  <title>SMC Desk</title>
-  <link rel="stylesheet" href="style.css?v=6">
+  <title>FIFTO SMC</title>
+  <link rel="stylesheet" href="style.css?v=7">
 </head>
 <body>
   <div class="bg-glow" aria-hidden="true"></div>
 
+  <!-- opening screen: once per app launch, tap to skip -->
+  <div id="splash" role="presentation">
+    <div class="sp-inner">
+      <svg id="spChart" viewBox="0 0 290 200" aria-hidden="true"></svg>
+      <h1 class="sp-brand"><span>FIFTO</span> SMC</h1>
+      <p class="sp-sub">4H Sweep <i>›</i> 15M OB <i>›</i> 1M Entry</p>
+    </div>
+  </div>
+  <script>
+    // draw the story: rally -> sweep of the prev 4H high -> pull back into the 15M OB -> fall to target
+    (function () {
+      var el = document.getElementById("splash");
+      try { if (sessionStorage.getItem("smc_splash")) { el.remove(); return; } sessionStorage.setItem("smc_splash", "1"); } catch (e) {}
+      var C = [ // x, open, close, high, low   (svg y: smaller = higher price)
+        [20,150,135,130,156],[40,135,141,128,146],[60,141,119,112,145],[80,119,102,97,123],[100,102,110,99,116],
+        [120,110,88,84,113],[140,88,63,50,91],[160,63,80,58,84],[180,80,99,76,104],[200,99,95,93,106],
+        [220,95,128,93,133],[240,128,150,125,156],[260,150,171,146,178]];
+      var s = '<line class="sp-lvl" x1="6" y1="70" x2="286" y2="70"/><text class="sp-t" x="8" y="64">PREV 4H HIGH</text>' +
+              '<rect class="sp-ob" x="72" y="96" width="212" height="22" rx="3"/><text class="sp-t sp-obt" x="74" y="130">15M OB</text>';
+      C.forEach(function (c, i) {
+        var up = c[2] < c[1], top = Math.min(c[1], c[2]), h = Math.max(2, Math.abs(c[2] - c[1]));
+        s += '<g class="sp-c ' + (up ? "u" : "d") + '" style="animation-delay:' + (0.15 + i * 0.14).toFixed(2) + 's">' +
+             '<line x1="' + c[0] + '" y1="' + c[3] + '" x2="' + c[0] + '" y2="' + c[4] + '"/>' +
+             '<rect x="' + (c[0] - 6) + '" y="' + top + '" width="12" height="' + h + '" rx="2"/></g>';
+      });
+      s += '<g class="sp-tag sp-sweep"><circle cx="140" cy="50" r="9"/><text x="152" y="40">4H SWEEP</text></g>' +
+           '<g class="sp-tag sp-touch"><text x="138" y="130">OB TOUCH ✓</text></g>' +
+           '<line class="sp-tp" x1="196" y1="172" x2="290" y2="172"/><text class="sp-t sp-tpt" x="200" y="188">TARGET</text>' +
+           '<path class="sp-arrow" d="M284 100 L284 160 M277 151 L284 162 L291 151"/>';
+      document.getElementById("spChart").innerHTML = s;
+      el.addEventListener("click", function () { el.classList.add("out"); });
+      window.__splashUntil = Date.now() + 3300;
+    })();
+  </script>
+
   <header class="top">
     <a class="brand" href="#/">
       <span class="logo" aria-hidden="true"></span>
-      <span>SMC<em>Desk</em></span>
+      <span>FIFTO<em>SMC</em></span>
     </a>
     <nav class="tabs" id="tabs">
       <a href="#/" data-nav="dash">
@@ -44,6 +79,6 @@
   <main id="view"></main>
 
   <script src="vendor/lightweight-charts.js"></script>
-  <script src="app.js?v=6"></script>
+  <script src="app.js?v=7"></script>
 </body>
 </html>

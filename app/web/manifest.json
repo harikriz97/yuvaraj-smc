@@ -1,7 +1,7 @@
 {
   "id": "./",
-  "name": "SMC Desk",
-  "short_name": "SMC Desk",
+  "name": "FIFTO SMC",
+  "short_name": "FIFTO SMC",
   "description": "Live 4H-sweep SMC setups, trades and news",
   "start_url": "./",
   "scope": "./",
