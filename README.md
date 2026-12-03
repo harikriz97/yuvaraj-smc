@@ -32,3 +32,8 @@ start.bat            # installs requirements, opens http://localhost:8800
 
 The app only reads data. It never places orders or sends Telegram messages.
 The Telegram bot token lives only in the MT5 EA inputs, never in this repo.
+
+## Always on (laptop)
+`app/SMC_autostart.vbs` (a copy is in the Windows Startup folder) runs `app/autostart.ps1` hidden at login:
+it checks every minute and starts MT5 and the web server if they are not running (log: `app/autostart.log`).
+Stop: `powershell -File app\autostart.ps1 -Stop`. Remove from Startup to disable.
