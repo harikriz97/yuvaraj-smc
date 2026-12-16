@@ -636,7 +636,7 @@ function renderNews(first) {
 }
 
 // ---------- Desk (laptop command centre) ----------  user 16 Dec: "nallah dashboard podu ... phone la irukka yella details"
-const DESK = !REMOTE || window.matchMedia("(min-width: 1100px)").matches;   // user 16 Dec: shared web link on a big screen = Desk too
+const DESK = true;   // user 16 Dec: everyone opening the shared link gets the Desk (phone = stacked columns)
 const finished = (s) => s.active && s.step >= 5;
 const liveSetup = (s) => s.active && !s.stale && s.step < 5;
 function resultOf(s) {
@@ -800,7 +800,11 @@ window.addEventListener("hashchange", route);
 route();
 
 // installable app (Chrome needs a service worker; works on https or localhost)
-if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("sw.js").catch(() => {});
+if ("serviceWorker" in navigator && window.isSecureContext) {
+  const hadSW = !!navigator.serviceWorker.controller;   // user 16 Dec: a new version takes over -> reload once (no stale old page)
+  navigator.serviceWorker.addEventListener("controllerchange", () => { if (hadSW && !window.__swReload) { window.__swReload = 1; location.reload(); } });
+  navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then((r) => r.update()).catch(() => {});
+}
 
 // ---------- phone push alerts (bell in the header) ----------
 function toast(msg) {

@@ -1,7 +1,7 @@
 // SMC Desk service worker: makes the app installable and opens the shell instantly.
 // Live data (/api/... on the laptop, the Apps Script relay on the phone) always comes from the network.
-const CACHE = "smc-desk-v37";
-const SHELL = ["./", "index.html", "style.css?v=28", "app.js?v=27", "vendor/lightweight-charts.js",
+const CACHE = "smc-desk-v39";
+const SHELL = ["./", "index.html", "style.css?v=30", "app.js?v=28", "vendor/lightweight-charts.js",
   "icon.svg", "icon-192.png", "icon-512.png", "manifest.json"];
 
 self.addEventListener("install", (e) => {
@@ -19,7 +19,7 @@ self.addEventListener("fetch", (e) => {
   if (e.request.method !== "GET" || url.origin !== location.origin || url.pathname.includes("/api/")) return;
   // network first (always the newest app), cached shell when offline
   e.respondWith(
-    fetch(e.request)
+    fetch(e.request, { cache: "no-cache" })   // revalidate with the server, never a stale HTTP-cache copy
       .then((r) => { const copy = r.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); return r; })
       .catch(() => caches.match(e.request).then((r) => r || caches.match("./")))
   );

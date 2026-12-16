@@ -637,3 +637,26 @@ body.wide #view > .page:not(.desk) { padding: 20px 22px 40px; max-width: 2000px;
 .curve .cline { filter: drop-shadow(0 0 5px rgba(56,189,248,.55)); }
 .ptab tr:hover td { box-shadow: inset 0 0 0 999px rgba(129,140,248,.05); }
 @media (prefers-reduced-motion: reduce) { .dsu, .dsu::before, .card.live, .dnr.soon, .nrow.soon .ncard, .card.n-hi, .dk-top h2 { animation: none; } }
+/* Desk on a phone – user 16 Dec */
+@media (max-width: 640px) {
+  .desk { padding: 12px 10px 90px; }
+  .dk-top h2 { font-size: 16px; }
+  .dk-top .clock { font-size: 11px; }
+  .kpis { gap: 8px; }
+  .kpi .val { font-size: 17px; }
+  .dsus { grid-template-columns: minmax(0, 1fr); }
+  .ptab th:nth-child(4), .ptab td:nth-child(4), .ptab th:nth-child(7), .ptab td:nth-child(7) { display: none; }
+  .dd-r .small { display: none; }
+}
+.desk, .dk-cols, .dk-cols section, .dk-cols .panel, .dsus, .dsu, #dk-done, #dk-pairs { min-width: 0; max-width: 100%; }
+.dsu, .dk-cols .panel { overflow: hidden; }
+#dk-pairs .tablewrap { overflow-x: auto; }
+.dk-top { flex-wrap: wrap; }
+.dsu .trk { min-width: 0; }
+.dsu .trk .stage { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+@media (max-width: 640px) {
+  .dk-top .clock { width: 100%; }
+  .dsu-h { flex-wrap: wrap; }
+  .dk-cols { grid-template-columns: minmax(0, 1fr) !important; }
+  .dk-c3 { grid-column: auto; }
+}
