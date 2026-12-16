@@ -636,7 +636,7 @@ function renderNews(first) {
 }
 
 // ---------- Desk (laptop command centre) ----------  user 16 Dec: "nallah dashboard podu ... phone la irukka yella details"
-const DESK = true;   // user 16 Dec: everyone opening the shared link gets the Desk (phone = stacked columns)
+const DESK = window.matchMedia("(min-width: 1000px)").matches;   // user 16 Dec: Desk on laptop / desktop only, not on the phone
 const finished = (s) => s.active && s.step >= 5;
 const liveSetup = (s) => s.active && !s.stale && s.step < 5;
 function resultOf(s) {
