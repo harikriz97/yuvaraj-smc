@@ -636,7 +636,7 @@ function renderNews(first) {
 }
 
 // ---------- Desk (laptop command centre) ----------  user 16 Dec: "nallah dashboard podu ... phone la irukka yella details"
-const DESK = !REMOTE;
+const DESK = !REMOTE || window.matchMedia("(min-width: 1100px)").matches;   // user 16 Dec: shared web link on a big screen = Desk too
 const finished = (s) => s.active && s.step >= 5;
 const liveSetup = (s) => s.active && !s.stale && s.step < 5;
 function resultOf(s) {
