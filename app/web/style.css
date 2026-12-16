@@ -598,3 +598,42 @@ body.wide #view > .page:not(.desk) { padding: 20px 22px 40px; max-width: 2000px;
 .card .chead .dn { padding: 1px 4px; font-size: 10px; }
 .card .chead .tag.idle { display: none; }   /* WAITING tag on idle cards = noise; dimmed card already says it */
 .card.fin .chg { display: none; }
+
+/* ============ glow – user 16 Dec ============ */
+@keyframes glowPulse { 0%, 100% { box-shadow: 0 0 0 1px var(--gc, rgba(129,140,248,.35)), 0 0 18px -6px var(--gc, rgba(129,140,248,.5)); }
+  50% { box-shadow: 0 0 0 1px var(--gc, rgba(129,140,248,.6)), 0 0 34px -4px var(--gc, rgba(129,140,248,.7)); } }
+@keyframes borderFlow { to { background-position: 300% 0; } }
+@keyframes soonGlow { 0%, 100% { box-shadow: 0 0 0 0 rgba(244,63,94,0); } 50% { box-shadow: 0 0 22px -2px rgba(244,63,94,.55); } }
+/* header */
+.top .logo { box-shadow: 0 0 18px rgba(129,140,248,.55), 0 0 36px rgba(34,197,94,.25); }
+.tabs a.on { box-shadow: inset 0 0 0 1px rgba(129,140,248,.45), 0 0 18px -4px rgba(129,140,248,.6); text-shadow: 0 0 12px rgba(129,140,248,.6); }
+.acct .dot { box-shadow: 0 0 10px var(--green); }
+/* KPI / tiles */
+.kpi, .tile { transition: border-color .25s, box-shadow .25s, transform .25s; }
+.kpi:hover, .tile:hover { border-color: rgba(129,140,248,.4); box-shadow: 0 0 26px -8px rgba(129,140,248,.6); transform: translateY(-2px); }
+.kpi .val.up, .tile .val.up, .ph-today.up b { text-shadow: 0 0 16px rgba(34,197,94,.65); }
+.kpi .val.down, .tile .val.down, .ph-today.down b { text-shadow: 0 0 16px rgba(244,63,94,.6); }
+.ph-bal { text-shadow: 0 0 22px rgba(56,189,248,.45); }
+/* live setups: pulsing glow + flowing gradient border */
+.dsu { --gc: rgba(34,197,94,.45); position: relative; animation: glowPulse 2.8s ease-in-out infinite; }
+.dsu.s { --gc: rgba(244,63,94,.45); }
+.dsu.redday { animation: none; }
+.dsu::before { content: ""; position: absolute; inset: -1px; border-radius: inherit; padding: 1px; pointer-events: none;
+  background: linear-gradient(90deg, transparent, var(--gc), rgba(129,140,248,.8), var(--gc), transparent) 0 0 / 300% 100%;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude;
+  animation: borderFlow 4s linear infinite; }
+.card.live { animation: glowPulse 2.8s ease-in-out infinite; border-color: rgba(129,140,248,.45); }
+.card.fin { animation: none; }
+/* live trade rows */
+.ltr.w { box-shadow: 0 0 24px -8px rgba(34,197,94,.7); }
+.ltr.l { box-shadow: 0 0 24px -8px rgba(244,63,94,.7); }
+/* news about to hit */
+.dnr.soon, .nrow.soon .ncard { animation: soonGlow 1.8s ease-in-out infinite; }
+.card.n-hi { animation: soonGlow 1.8s ease-in-out infinite; }
+/* results */
+.rs.tp { box-shadow: 0 0 12px rgba(34,197,94,.55); }
+.rs.inv, .rs.sl { box-shadow: 0 0 10px rgba(244,63,94,.35); }
+.dk-top h2 { background: linear-gradient(90deg, #eef0f6, #818cf8, #22c55e, #eef0f6) 0 0 / 300% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: borderFlow 8s linear infinite; }
+.curve .cline { filter: drop-shadow(0 0 5px rgba(56,189,248,.55)); }
+.ptab tr:hover td { box-shadow: inset 0 0 0 999px rgba(129,140,248,.05); }
+@media (prefers-reduced-motion: reduce) { .dsu, .dsu::before, .card.live, .dnr.soon, .nrow.soon .ncard, .card.n-hi, .dk-top h2 { animation: none; } }
