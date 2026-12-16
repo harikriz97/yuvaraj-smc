@@ -2,7 +2,7 @@
 SMC Desk - read-only web dashboard for the MT5 SMC strategy.
 
 Data sources (nothing here trades or sends Telegram messages):
-  * MQL5/Files/smc_state_<SYMBOL>.json  written every 2 s by the SMC_Telegram EA
+  * MQL5/Files/smc_state_<SYMBOL>.json  written every minute by live/engine.py (new concept)
     (setup state, OB, entry plan, prices, spread, news) -> read straight from disk, never blocks
   * the running MT5 terminal via the MetaTrader5 package (account, positions, orders, candles, history)
 
@@ -25,9 +25,14 @@ from pathlib import Path
 import MetaTrader5 as mt5
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.staticfiles import StaticFiles
+import importlib.util as _ilu
+_ns = _ilu.spec_from_file_location("live_news", Path(__file__).parent.parent / "live" / "news.py")
+live_news = _ilu.module_from_spec(_ns)
+_ns.loader.exec_module(live_news)                 # engine's ForexFactory reader (shared cache file)
 
-MAGIC = 260726            # SMC_Telegram EA magic number
-STALE_SECS = 30           # state file older than this -> EA not running for that symbol
+TAG = "NC"                # only trades placed by the new-concept engine (comment 'NC ...'); old EA trades are hidden
+MAGIC = 260726            # live/engine.py (new concept) uses the same magic as the old SMC_Telegram EA
+STALE_SECS = 150          # state file older than this -> engine not running for that symbol (engine writes every minute)
 CALL_TIMEOUT = 15         # seconds a request waits for MT5 before using the cache
 REFRESH_SECS = 2          # background refresh of account / positions / orders
 WEB_DIR = Path(__file__).parent / "web"
@@ -43,11 +48,18 @@ _mt5 = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mt5")
 _cache = {"account": None, "positions": [], "orders": [], "files": None, "refreshed": 0}
 _answers = {}                     # last good candles / trades answer per request key
 _srv_off = 7200                   # broker server time - UTC (seconds); refreshed from the state files
+_ticks = {}                       # sym -> (bid, ask, at) of the FOREX.com terminal, refreshed every 2 s
+_vpu = {}                         # sym -> USD per 1.0 price move per standard lot (paper lots + commission)
+COMM_PER_LOT = 5.0                # FundingPips: $5 per lot round trip on FX + gold, indices $0 (deal history 15 Dec)
+
+
+def _is_fx(sym):
+    return len(sym) == 6 and sym.isalpha() and not sym.startswith("XAU")
 
 
 # ---------------------------------------------------------------- MT5 thread
 def _connect():
-    if mt5.terminal_info() is None and not mt5.initialize():
+    if mt5.terminal_info() is None and not mt5.initialize(path="C:/Program Files/MetaTrader 5/terminal64.exe"):   # FOREX.com MT5 (not FundingPips)
         raise RuntimeError(f"MT5 not connected: {mt5.last_error()}")
 
 
@@ -79,9 +91,21 @@ def _refresh():
             "balance": acc.balance, "equity": acc.equity, "profit": acc.profit,
             "demo": acc.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO,
         }
-    _cache["positions"] = [_position_dict(p) for p in (mt5.positions_get() or []) if p.magic == MAGIC]
-    _cache["orders"] = [_order_dict(o) for o in (mt5.orders_get() or []) if o.magic == MAGIC]
+    _cache["positions"] = [_position_dict(p) for p in (mt5.positions_get() or []) if p.magic == MAGIC and p.comment.startswith(TAG)]
+    _cache["orders"] = [_order_dict(o) for o in (mt5.orders_get() or []) if o.magic == MAGIC and o.comment.startswith(TAG)]
     _cache["refreshed"] = time.time()
+    for st in _cache["files"].glob("smc_state_*.json"):   # user 15 Dec: live price for the running paper P/L
+        tk = mt5.symbol_info_tick(st.stem[len("smc_state_"):])
+        if tk is not None and tk.bid:
+            _ticks[st.stem[len("smc_state_"):]] = (tk.bid, tk.ask, time.time())
+    if time.time() - _vpu.get("_t", 0) > 600:          # paper lot size: USD per 1.0 price move per standard lot
+        for st in _cache["files"].glob("smc_state_*.json"):
+            sym = st.stem[len("smc_state_"):]
+            i = mt5.symbol_info(sym)
+            if i is not None and i.trade_tick_size and i.trade_contract_size:
+                std = 100 if sym.startswith("XAU") else 100000 if _is_fx(sym) else i.trade_contract_size
+                _vpu[sym] = i.trade_tick_value / i.trade_tick_size * std / i.trade_contract_size
+        _vpu["_t"] = time.time()
 
 
 def _refresher():
@@ -130,7 +154,7 @@ def _read_states():
 
 def _convert(st):
     """server times in a state file -> UTC, plus derived fields"""
-    for k in ("leg", "sweep", "h4"):
+    for k in ("leg", "sweep", "h4", "exp"):
         st[k] = _utc(st.get(k))
     if st.get("ob"):
         st["ob"]["t"] = _utc(st["ob"]["t"])
@@ -140,22 +164,60 @@ def _convert(st):
     for n in st.get("news", []):
         n["t"] = _utc(n["t"])
     step = st.get("step", 0)
-    # same rule as the EA: a setup lives in its own 4H candle, a filled trade (step >= 4) is followed
-    st["active"] = bool(st["leg"]) and step >= 1 and (st["leg"] >= st["h4"] or step >= 4)
+    # same rule as the EA: a setup waits for its OB touch until exp (sweep + 12 h); a taken trade (step >= 4) is followed
+    st["active"] = bool(st["leg"]) and step >= 1 and ((st.get("exp") or 0) >= time.time() or step >= 4)
     return st
+
+
+def _day_news(sym):
+    """user 15 Dec: card colour for the whole IST day - 2 = red news on the pair today (Telegram / paper skip), 1 = orange, 0 = none"""
+    try:
+        now = datetime.now(IST)
+        t0 = int(now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+        curs = live_news.CUR.get(sym) or [sym[:3], sym[3:6]]
+        return max([n["imp"] for n in live_news._load() if n["cur"] in curs and t0 <= n["t"] < t0 + 86400] or [0])
+    except Exception:                                 # news must never break the dashboard
+        return 0
 
 
 # ---------------------------------------------------------------- API
 @app.get("/api/overview")
 def overview():
     syms = []
+    try:                                              # user 15 Dec: a card shows an entry / TP / SL only for a Telegram-rule trade
+        cfg = json.loads(ENGINE_CFG.read_text(encoding="utf-8"))
+        ent = {(g["sym"], str(g["entry_t"])): g for g in json.loads(ENGINE_STATE.read_text(encoding="utf-8"))["sigs"].values()
+               if g.get("mode") == "cisd" and g.get("entry_t")}
+    except (OSError, ValueError, KeyError):
+        cfg, ent = {}, {}
+    paper_open = _paper(3650, want_open=True)
     for st in _read_states():
+        g = ent.get((st.get("symbol"), st.get("ekey"))) if st.get("ekey") else None
+        if g is not None and not _tg_rule(g, cfg):
+            st.update(step=0, leg=0, es=0, ep=0.0, sl=0.0, tp=0.0, ekey="", rkey="",
+                      lines=["Off-rule trade hidden (news day / outside hours)", "", "", "", ""])
         st = _convert(st)
-        st["positions"] = [p for p in _cache["positions"] if p["symbol"] == st["symbol"]]
+        st["positions"] = [p for p in _cache["positions"] if p["symbol"] == st["symbol"]] + \
+            [{k: v for k, v in t.items() if k != "_x"} for t in paper_open if t["symbol"] == st["symbol"]]
         st["orders"] = [o for o in _cache["orders"] if o["symbol"] == st["symbol"]]
+        st["day_news"] = _day_news(st["symbol"])
         syms.append(st)
     age = time.time() - _cache["refreshed"] if _cache["refreshed"] else None
-    return {"now": int(time.time()), "account": _cache["account"], "mt5_age": age, "symbols": syms}
+    return {"now": int(time.time()), "account": _paper_account(), "mt5_age": age, "symbols": syms}
+
+
+def _paper_account():
+    """user 15 Dec: header / equity = the paper account (50k from paper_start_ist + every paper trade's P/L since)"""
+    acc = dict(_cache["account"] or {})
+    try:
+        bal0 = json.loads(ENGINE_CFG.read_text(encoding="utf-8")).get("paper_balance")
+    except (OSError, ValueError):
+        bal0 = None
+    if not bal0:
+        return _cache["account"]
+    bal = round(bal0 + sum(t["profit"] for t in _paper(3650)), 2)
+    acc.update(balance=bal, equity=round(bal + sum(t["profit"] for t in _paper(3650, want_open=True)), 2), profit=0.0)
+    return acc
 
 
 def _candles(symbol, tf, count):
@@ -190,9 +252,11 @@ def _trades(days):
     for pid, ds in by_pos.items():
         ins = [d for d in ds if d.entry == 0]
         outs = [d for d in ds if d.entry in (1, 3)]
-        if not ins or not outs or ins[0].magic != MAGIC:
+        if not ins or not outs or ins[0].magic != MAGIC or not ins[0].comment.startswith(TAG):
             continue
         i, o = ins[0], outs[-1]
+        if _utc(i.time) < _fresh_from():
+            continue                                  # before the MSS restart (user: old trades removed)
         closed.append({
             "position": pid, "symbol": i.symbol, "side": "BUY" if i.type == 0 else "SELL",
             "volume": i.volume, "open_time": _utc(i.time), "open": i.price,
@@ -200,6 +264,10 @@ def _trades(days):
             "profit": round(sum(d.profit + d.commission + d.swap for d in ds), 2),
             "reason": {4: "SL", 5: "TP"}.get(o.reason, "manual"),
         })
+    closed += [{k: v for k, v in t.items() if k != "_x"} for t in _paper(days)]
+    if days == 1:                                     # user 15 Dec: app shows TODAY's trades only (IST day)
+        today = datetime.now(IST).date()
+        closed = [t for t in closed if datetime.fromtimestamp(t["close_time"], IST).date() == today]
     closed.sort(key=lambda t: t["close_time"], reverse=True)
     wins = sum(1 for t in closed if t["profit"] > 0)
     per = {}
@@ -218,10 +286,211 @@ def _trades(days):
     }
 
 
+ENGINE_STATE = Path(__file__).parent.parent / "live" / "state" / "engine_state.json"
+ENGINE_CFG = Path(__file__).parent.parent / "live" / "config.json"
+
+
+def _fresh_from():
+    try:
+        return json.loads(ENGINE_CFG.read_text(encoding="utf-8")).get("fresh_from", 0)
+    except (OSError, ValueError):
+        return 0
+
+
+PAPER_SKIP = Path(__file__).parent / "paper_skip.json"   # {"paper-SYM-tq": "why"}
+
+
+def _paper(days, want_open=False):
+    """new-concept signals that were NOT placed in MT5 (before the engine went live / skipped) -> paper trades.
+    P/L = R x (risk_pct of balance), so they read like the real trades. volume shows 'paper'."""
+    try:
+        sigs = json.loads(ENGINE_STATE.read_text(encoding="utf-8"))["sigs"].values()
+        cfg = json.loads(ENGINE_CFG.read_text(encoding="utf-8"))
+        risk = cfg.get("risk_pct", 0.25)
+    except (OSError, ValueError, KeyError):
+        return []
+    bal = cfg.get("paper_balance") or (_cache["account"] or {}).get("balance", 0)   # user 15 Dec: paper account 50k
+    r_money = bal * risk / 100
+    p0 = cfg.get("paper_start_ist")
+    start = datetime.strptime(p0, "%Y-%m-%d").replace(tzinfo=IST).date() if p0 else None
+    today = datetime.now(IST).date()
+    out = []
+    try:                                              # user 16 Dec: trades removed from the paper account (e.g. low-stop rule: never filled)
+        skip = set(json.loads(PAPER_SKIP.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        skip = set()
+    for g in sigs:
+        if g.get("ticket"):
+            continue                                  # real MT5 trade - comes from the deal history
+        if f"paper-{g.get('sym')}-{g.get('tq')}" in skip:
+            continue
+        if g.get("mode") == "ob50" and not g.get("fill_t"):
+            continue                                  # 50% limit not filled yet -> no paper trade
+        if g.get("mode") == "cisd" and not g.get("entry_t"):
+            continue                                  # CISD concept: no entry yet
+        if not _tg_rule(g, cfg):
+            continue                                  # user 15 Dec: paper = same rules as Telegram (entry 09-18 IST, no red news day)
+        t_open = _utc(g["tq"] + 60)
+        if t_open < _fresh_from() or g.get("note"):
+            continue                                  # only fresh signals the engine saw live (no start-up back-fill)
+        if datetime.fromtimestamp(t_open, IST).date() < (start or today):   # paper account start day (today only if none)
+            continue
+        if time.time() - t_open > days * 86400:
+            continue
+        side = "SELL" if g["side"] == "bear" else "BUY"
+        vpu, dist = _vpu.get(g["sym"]), abs(g["entry"] - g["sl"])
+        lots = r_money / (dist * vpu) if vpu and dist else 0.0
+        comm = round(lots * COMM_PER_LOT, 2) if _is_fx(g["sym"]) or g["sym"].startswith("XAU") else 0.0
+        vol = f"{lots:.2f} paper" if lots else "paper"
+        if g.get("res") and not want_open:
+            out.append({"position": f"paper-{g['sym']}-{g['tq']}", "symbol": g["sym"], "side": side, "volume": vol,
+                        "open_time": t_open, "open": g["entry"], "close_time": _utc(g["res_t"] + 60),
+                        "close": g.get("exit", g["tp"] if g["res"] == "TP" else g["sl"]), "commission": -comm, "digits": g.get("digits", 5), "R": round(g.get("R", 2 if g["res"] == "TP" else -1), 2),
+                        "profit": round(r_money * g.get("R", 2 if g["res"] == "TP" else -1) - comm, 2), "reason": g["res"],
+                        "_x": dict(sym=g["sym"], bear=g["side"] == "bear", e=g["entry"], sl=g["sl"], tp=g["tp"], lots=lots, vpu=vpu or 0,
+                                   comm=comm, risk=r_money, srv_in=g["tq"] + 60, srv_out=g["res_t"])})
+        elif not g.get("res") and want_open:
+            bear = g["side"] == "bear"
+            tk = _ticks.get(g["sym"])
+            px_now = (tk[1] if bear else tk[0]) if tk else g["entry"]   # a buy closes at the bid, a sell at the ask
+            fl = (g["entry"] - px_now if bear else px_now - g["entry"]) * (vpu or 0) * lots
+            span = (g["tp"] - g["sl"]) or 1
+            out.append({"ticket": f"paper-{g['sym']}-{g['tq']}", "symbol": g["sym"], "side": side, "volume": vol,
+                        "open": g["entry"], "sl": g["sl"], "tp": g["tp"], "price": px_now, "profit": round(fl - comm, 2),
+                        "R_now": round(fl / r_money, 2) if r_money else 0, "digits": g.get("digits", 5), "commission": -comm,
+                        "pos": round(min(1, max(0, (px_now - g["sl"]) / span)), 3), "epos": round((g["entry"] - g["sl"]) / span, 3),
+                        "time": t_open, "comment": f"{'CISD' if g.get('mode') == 'cisd' else 'NC50' if g.get('mode') == 'ob50' else 'NC'} paper {g['tf']} OB",
+                        "_x": dict(sym=g["sym"], bear=g["side"] == "bear", e=g["entry"], sl=g["sl"], tp=g["tp"], lots=lots, vpu=vpu or 0,
+                                   comm=comm, risk=r_money, srv_in=g["tq"] + 60, srv_out=None)})
+    return out
+
+
+def _ist_hour(srv_t):
+    return datetime.fromtimestamp(_utc(srv_t), IST).hour
+
+
+def _tg_rule(g, cfg):
+    """the Telegram rule (user 11 Dec): alert sent, entry inside tg_hours_ist, no red news day on the pair"""
+    a, b = (int(x) for x in str(cfg.get("tg_hours_ist", "0-24")).split("-"))
+    return bool(g.get("tg_mid")) and not g.get("quiet") and a <= _ist_hour(g["entry_t"]) < b
+
+
+def _perf():
+    """user 15 Dec: paper account performance since paper_start_ist - equity curve, max drawdown, win/loss stats, daily P/L"""
+    try:
+        cfg = json.loads(ENGINE_CFG.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        cfg = {}
+    bal0 = cfg.get("paper_balance") or 0
+    p0 = cfg.get("paper_start_ist")
+    t0 = int(datetime.strptime(p0, "%Y-%m-%d").replace(tzinfo=IST).timestamp()) if p0 else int(time.time())
+    hist = sorted(_paper(3650), key=lambda t: t["close_time"])
+    bal, peak, mdd, mdd_pct, streak, worst_streak = bal0, bal0, 0.0, 0.0, 0, 0
+    curve, days = [[t0, bal0]], {}
+    for t in hist:
+        bal = round(bal + t["profit"], 2)
+        curve.append([t["close_time"], bal])
+        peak = max(peak, bal)
+        if peak - bal > mdd:
+            mdd, mdd_pct = round(peak - bal, 2), round((peak - bal) / peak * 100, 2) if peak else 0.0
+        streak = streak + 1 if t["profit"] < 0 else 0
+        worst_streak = max(worst_streak, streak)
+        d = datetime.fromtimestamp(t["close_time"], IST).strftime("%Y-%m-%d")
+        x = days.setdefault(d, {"day": d, "net": 0.0, "trades": 0, "wins": 0})
+        x["net"] = round(x["net"] + t["profit"], 2); x["trades"] += 1; x["wins"] += t["profit"] > 0
+    wins = [t["profit"] for t in hist if t["profit"] > 0]
+    loss = [t["profit"] for t in hist if t["profit"] <= 0]
+    today = datetime.now(IST).strftime("%Y-%m-%d")
+    return {"start": bal0, "start_t": t0, "balance": bal, "net": round(bal - bal0, 2), "net_pct": round((bal - bal0) / bal0 * 100, 2) if bal0 else 0,
+            "today": days.get(today, {"net": 0.0, "trades": 0, "wins": 0}), "curve": curve, "peak": peak,
+            "max_dd": mdd, "max_dd_pct": mdd_pct, "trades": len(hist), "wins": len(wins), "losses": len(loss),
+            "win_rate": round(len(wins) / len(hist) * 100, 1) if hist else 0,
+            "pf": round(sum(wins) / -sum(loss), 2) if loss and sum(loss) else None,
+            "avg_win": round(sum(wins) / len(wins), 2) if wins else 0, "avg_loss": round(sum(loss) / len(loss), 2) if loss else 0,
+            "best": max([t["profit"] for t in hist], default=0), "worst": min([t["profit"] for t in hist], default=0),
+            "max_loss_streak": worst_streak, "commission": round(sum(t.get("commission", 0) for t in hist), 2),
+            "R": round(sum(t.get("R", 0) for t in hist), 2), "days": sorted(days.values(), key=lambda x: x["day"])}
+
+
 @app.get("/api/trades")
 def trades(days: int = Query(30, ge=1, le=365)):
     res = _ask(("trades", days), _trades, days)
-    return {**res, "open": _cache["positions"], "orders": _cache["orders"]}
+    try:
+        dd = _ask(("intraday",), _intraday)
+    except HTTPException:
+        dd = None
+    return {**res, "open": _cache["positions"] + [{k: v for k, v in t.items() if k != "_x"} for t in _paper(days, want_open=True)],
+            "orders": _cache["orders"], "perf": _perf(), "dd": dd}
+
+
+_dd_cache = {"t": 0, "v": None}
+
+
+def _intraday():
+    """user 15 Dec: FundingPips-style drawdown of the paper account WITH open-trade price swings.
+    Every paper trade from its entry to its exit, minute by minute on FOREX.com M1 bars: floating P/L at the bar's worst price
+    (low for a buy, high for a sell; capped at SL / TP) + realised balance -> equity low. Daily loss is measured from the
+    server-midnight balance (FP resets at broker midnight); max loss from the start balance. Runs on the MT5 thread."""
+    if time.time() - _dd_cache["t"] < 60 and _dd_cache["v"]:
+        return _dd_cache["v"]
+    cfg = json.loads(ENGINE_CFG.read_text(encoding="utf-8"))
+    bal0 = cfg.get("paper_balance") or 0
+    lim_d, lim_m = cfg.get("fp_daily_loss_pct", 5.0), cfg.get("fp_max_loss_pct", 10.0)
+    trades = [t["_x"] for t in _paper(3650) + _paper(3650, want_open=True) if t.get("_x")]
+    now_srv = int(time.time()) + _srv_off
+    profit_at = {}
+    for t in _paper(3650):
+        x = t.get("_x")
+        if x:
+            profit_at[x["srv_out"]] = profit_at.get(x["srv_out"], 0.0) + t["profit"]
+    flo_w, flo_c = {}, {}
+    for x in trades:
+        end = x["srv_out"] or now_srv
+        r = mt5.copy_rates_range(x["sym"], mt5.TIMEFRAME_M1, datetime.fromtimestamp(x["srv_in"], timezone.utc),
+                                 datetime.fromtimestamp(end + 60, timezone.utc))
+        if r is None or not x["vpu"] or not x["lots"]:
+            continue
+        k = x["vpu"] * x["lots"]; sg = -1 if x["bear"] else 1
+        lo_cap, hi_cap = -abs(x["e"] - x["sl"]) * k, abs(x["tp"] - x["e"]) * k
+        for b in r:
+            t = int(b["time"])
+            if t < x["srv_in"] or t > end:
+                continue
+            worst = b["high"] if x["bear"] else b["low"]
+            fw = max(lo_cap, min(hi_cap, sg * (worst - x["e"]) * k)) - x["comm"]
+            fc = max(lo_cap, min(hi_cap, sg * (b["close"] - x["e"]) * k)) - x["comm"]
+            flo_w[t] = flo_w.get(t, 0.0) + fw
+            flo_c[t] = flo_c.get(t, 0.0) + fc
+    closes = sorted(profit_at)
+    def bal_at(t):                                    # realised balance just before minute t's bar (closes at or after t not yet in)
+        return bal0 + sum(profit_at[c] for c in closes if c < t)
+    pts = sorted(set(flo_w) | {c + 60 for c in closes})       # the minute after a close shows the new balance
+    peak, mdd, mdd_t, series = bal0, 0.0, None, []
+    days = {}
+    for t in pts:
+        b = bal_at(t)
+        el, ec = b + flo_w.get(t, 0.0), b + flo_c.get(t, 0.0)
+        if peak - el > mdd:
+            mdd, mdd_t = peak - el, t
+        peak = max(peak, ec, b)
+        day = datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d")   # server date (FP daily reset)
+        d = days.setdefault(day, {"day": day, "start": b, "low": el, "low_t": t})
+        if el < d["low"]:
+            d.update(low=el, low_t=t)
+        series.append([t - _srv_off, round(ec, 2), round(el, 2)])
+    today = datetime.fromtimestamp(now_srv, timezone.utc).strftime("%Y-%m-%d")
+    td = days.get(today, {"start": bal_at(now_srv), "low": bal_at(now_srv), "low_t": None})
+    day_loss = max(0.0, td["start"] - td["low"])
+    worst_day = max(days.values(), key=lambda d: d["start"] - d["low"], default=None)
+    v = {"daily_limit_pct": lim_d, "max_limit_pct": lim_m, "start": bal0,
+         "today_loss": round(day_loss, 2), "today_loss_pct": round(day_loss / td["start"] * 100, 2) if td["start"] else 0,
+         "today_low": round(td["low"], 2), "today_low_t": td["low_t"] - _srv_off if td["low_t"] else None,
+         "max_dd": round(mdd, 2), "max_dd_pct": round(mdd / bal0 * 100, 2) if bal0 else 0, "max_dd_t": mdd_t - _srv_off if mdd_t else None,
+         "lowest_equity": round(min([p[2] for p in series], default=bal0), 2),
+         "worst_day": {"day": worst_day["day"], "loss": round(max(0.0, worst_day["start"] - worst_day["low"]), 2)} if worst_day else None,
+         "series": series[-1500:]}
+    _dd_cache.update(t=time.time(), v=v)
+    return v
 
 
 # ---------------------------------------------------------------- phone relay
@@ -256,7 +525,7 @@ def _phone_sender():
                 continue
             ov = overview()
             try:
-                tr = trades(30)
+                tr = trades(1)
             except HTTPException:
                 tr = None
             # small dashboard snapshot every PHONE_SECS (the phone's "laptop online" signal)
@@ -317,22 +586,27 @@ def _events(st, old, now):
     side = "🟢 Bullish" if bull else "🔴 Bearish"
     out = []
     key, step = st.get("sweep") or 0, st.get("step", 0) if st["active"] else 0
-    if st["active"] and key and key != old.get("sweep"):
-        out.append((f"{sym} · {side} 4H sweep", f"Level {f(st.get('level', 0))} · {_hm(key + 60)} IST"))
-        old.update(sweep=key, step=1)
-    if st["active"] and key == old.get("sweep") and step > old.get("step", 0):
-        for n in range(old.get("step", 0) + 1, step + 1):
-            if n == 2:
-                out.append((f"{sym} · 15M OB touched ✓", f"{side} setup · waiting for the 5M close"))
-            elif n == 3:
-                out.append((f"{sym} · 5M close ✓", f"{side} setup · 1M entry next"))
-            elif n == 4 and st.get("ep"):
-                out.append((f"{sym} · {'BUY' if bull else 'SELL'} entry placed",
-                            f"Entry {f(st['ep'])} · SL {f(st['sl'])} · TP {f(st['tp'])}"))
-            elif n >= 5:
-                res = (st.get("lines") or [""] * 5)[4] or "Setup finished"
-                out.append((f"{sym} · {'🏆' if 'TP' in res else '❌'} result", res))
-        old["step"] = step
+    # new concept (live/engine.py): push only what needs attention - touch, entry, result (sweeps / OB lists stay in the app)
+    # each OB touch / entry / result is pushed ONCE (keys from live/engine.py), however the shown setup flips
+    seen = old.setdefault("seen", [])
+    lines = st.get("lines") or [""] * 5
+    if st["active"] and step >= 3 and st.get("tkey") and "t" + st["tkey"] not in seen:
+        seen.append("t" + st["tkey"])                # user 7 Dec: NO push on touch - only the small-TF close-out (below)
+    if st["active"] and step >= 4 and st.get("ekey") and "e" + st["ekey"] not in seen:
+        seen.append("e" + st["ekey"])
+        if step == 4 and st.get("ep"):
+            out.append((f"{sym} · {'BUY' if bull else 'SELL'} entry",
+                        f"Entry {f(st['ep'])} · SL {f(st['sl'])} · TP {f(st['tp'])}\n{lines[1]}"))
+    if st["active"] and step >= 5 and st.get("rkey") and "r" + st["rkey"] not in seen:
+        seen.append("r" + st["rkey"])
+        res = lines[4] or "Setup finished"
+        out.append((f"{sym} · {'🏆' if 'TP' in res else '❌'} result", res))
+    old["seen"] = seen[-60:]
+    old.update(sweep=key, step=step)
+    co = st.get("closeout")                       # LTF candle closed back out of the touched OB
+    if co and co.get("key") != old.get("co"):
+        out.append((co["title"], co["body"]))
+        old["co"] = co["key"]
     tickets = sorted(p["ticket"] for p in st.get("positions", []))
     for p in st.get("positions", []):
         if p["ticket"] not in old.get("pos", []):
