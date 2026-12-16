@@ -589,3 +589,12 @@ body.wide main > .page, body.wide #view > .page { max-width: none; }
 @media (max-width: 800px) { .dk-cols { grid-template-columns: minmax(0, 1fr); } .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 body.wide main { max-width: none; padding: 0; }
 .dk-c2 .ph-today b { white-space: nowrap; } .dk-c2 .curve { max-height: 150px; }
+/* Pairs tab, laptop – user 16 Dec */
+.fin-l { margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card .chead .dn { margin-left: 2px; }
+@media (min-width: 1300px) { .grid { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); } }
+.top .acct { flex: none; margin-right: 4px; }
+body.wide #view > .page:not(.desk) { padding: 20px 22px 40px; max-width: 2000px; margin: 0 auto; }
+.card .chead .dn { padding: 1px 4px; font-size: 10px; }
+.card .chead .tag.idle { display: none; }   /* WAITING tag on idle cards = noise; dimmed card already says it */
+.card.fin .chg { display: none; }

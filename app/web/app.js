@@ -174,7 +174,10 @@ function card(s, now, i, enter) {
   const news = nn && nn.t - now <= 1800 ? nn : null;   // user 7 Dec: colour only from 30 min before (red / orange), details inside
   const ncls = (news ? (news.imp === 2 ? "n-hi" : "n-md") : "") + (s.day_news === 2 ? " d-hi" : s.day_news === 1 ? " d-md" : "");   // user 15 Dec: today's news day colour
   let body = "";
-  if (s.active) {
+  if (finished(s)) {   // user 16 Dec: finished = compact, one reason line (no tracker - it left big gaps in the grid)
+    const r = resultOf(s);
+    body += `<div class="fin-l small">${esc(r.t.replace(/^(INVALID|Cancelled|EXPIRED):\s*/i, ""))} · sweep ${fmtIST(s.sweep + 60)}</div>`;
+  } else if (s.active) {
     const stage = s.step >= 5 ? "Done" : step >= 4 ? "In trade" : `Next: ${STEP_NAMES[step]}`;
     body += `<div class="trk">${tracker(step)}<span class="stage">${stage}</span></div>
       <div class="meta"><span>Sweep <b class="num">${fmtIST(s.sweep + 60)}</b></span><span>Level <b class="num">${px(s.level, s.digits)}</b></span></div>`;
@@ -185,10 +188,10 @@ function card(s, now, i, enter) {
   let trade = "";
   if (pos) trade = `<span class="tag info">${pos.side} ${pos.volume}</span><span class="num ${pos.profit >= 0 ? "up" : "down"}" style="margin-left:auto;font-weight:700">${money(pos.profit)}</span>`;
   else if (ord) trade = `<span class="tag info">${esc(ord.type)}</span><span class="small num" style="margin-left:auto">@ ${px(ord.price, s.digits)}</span>`;
-  else if (s.step >= 5 && s.active) trade = `<span class="res ${/TP/.test(s.lines[4]) ? "tp" : /SL/.test(s.lines[4]) ? "sl" : ""}">${/TP/.test(s.lines[4]) ? "🏆" : "❌"} ${esc(s.lines[4])}</span>`;
+  else if (s.step >= 5 && s.active && /TP|SL/.test(s.lines[4]) && !/INVALID|Cancel/i.test(s.lines[4])) trade = `<span class="res ${/TP/.test(s.lines[4]) ? "tp" : /SL/.test(s.lines[4]) ? "sl" : ""}">${/TP/.test(s.lines[4]) ? "🏆" : "❌"} ${esc(s.lines[4])}</span>`;
   // price + change are filled in by livePrices(), so a tick does not rebuild the card
   return `<a class="card ${info.cls} ${ncls} ${enter ? "enter" : ""}" style="--i:${i}" data-sym="${esc(s.symbol)}" href="#/s/${encodeURIComponent(s.symbol)}">
-    <div class="chead"><span class="sym">${esc(s.symbol)}</span>${info.tag}
+    <div class="chead"><span class="sym">${esc(s.symbol)}</span>${info.tag}${s.day_news === 2 ? `<span class="dn hi" title="red news today – no trade">🔴</span>` : s.day_news === 1 ? `<span class="dn md" title="orange news today">🟠</span>` : ""}
       <span class="right"><span class="price num"></span><span class="chg num"></span></span></div>
     ${body}
     ${trade ? `<div class="row">${trade}</div>` : ""}
@@ -208,7 +211,7 @@ function summary(o) {
     <div class="tile"><div class="lbl">Equity</div><div class="val num">${a ? "$" + a.equity.toLocaleString("en-US", { maximumFractionDigits: 0 }) : "–"}</div>
       <div class="sub">Balance ${a ? "$" + a.balance.toFixed(2) : "–"}</div></div>
     <div class="tile"><div class="lbl">Live setups</div><div class="val num">${active.length}<span class="small"> / ${o.symbols.length}</span></div>
-      <div class="sub">${active.filter((s) => s.dir === 1).length} bullish · ${active.filter((s) => s.dir !== 1).length} bearish</div></div>
+      <div class="sub">${active.filter((s) => s.dir === 1).length} buy · ${active.filter((s) => s.dir !== 1).length} sell · ${o.symbols.filter(finished).length} finished · ${o.symbols.filter((s) => s.day_news === 2).length} red-day pairs</div></div>
     <div class="tile"><div class="lbl">Open trades</div><div class="val num ${pos.length ? (pl >= 0 ? "up" : "down") : ""}">${pos.length ? money(pl) : pos.length}</div>
       <div class="sub">${pos.length} positions · ${ords.length} pending</div></div>
     <div class="tile"><div class="lbl">Next news</div><div class="val num" style="font-size:18px">${news ? until(news.t, now).replace(/^in /, "") : "–"}</div>
@@ -222,7 +225,7 @@ function renderDash() {
   const now = o.now;
   let list = [...o.symbols];
   const rank = (s) => (s.positions?.length ? 1000 : 0) + (s.orders?.length ? 500 : 0)
-    + (s.active && s.step < 5 ? 100 + s.step * 20 : 0) + (isNews(s) ? 5 : 0)
+    + (liveSetup(s) ? 100 + s.step * 20 : finished(s) ? 50 : 0) + (isNews(s) ? 5 : 0)
     - (s.day_news === 2 ? 100000 : 0);   // user 15 Dec: red news day pairs always at the bottom, even with a setup
   const isNews = (s) => { const n = nextNews(s, now); return n && n.t - now < 3600; };
   list.sort((a, b) => rank(b) - rank(a) || a.symbol.localeCompare(b.symbol));
@@ -233,12 +236,13 @@ function renderDash() {
     list.sort((a, b) => (pos.get(a.symbol) ?? 1e9) - (pos.get(b.symbol) ?? 1e9));
   }
   const isTrade = (s) => s.positions?.length || s.orders?.length;
-  if (state.filter === "active") list = list.filter((s) => s.active);
+  if (state.filter === "active") list = list.filter(liveSetup);
+  if (state.filter === "done") list = list.filter(finished);
   if (state.filter === "trades") list = list.filter(isTrade);
   if (state.filter === "news") list = list.filter(isNews);
   const count = (f) => o.symbols.filter(f).length;
   const chips = [
-    ["all", "All", o.symbols.length], ["active", "Setups", count((s) => s.active)],
+    ["all", "All", o.symbols.length], ["active", "Live setups", count(liveSetup)], ["done", "Finished", count(finished)],
     ["trades", "Trades", count(isTrade)], ["news", "News 1h", count(isNews)],
   ].map(([k, t, n]) => `<span class="chip ${state.filter === k ? "on" : ""}" data-f="${k}">${t}<b>${n}</b></span>`).join("");
   const enter = !dashRendered || !$("#grid");
@@ -774,7 +778,7 @@ function route() {
   const h = location.hash || "#/";
   const nav = h.startsWith("#/trades") ? "trades" : h.startsWith("#/news") ? "news" : h.startsWith("#/pairs") || !DESK ? "dash" : "desk";
   document.querySelectorAll(".tabs a").forEach((a) => a.classList.toggle("on", a.dataset.nav === nav && !h.startsWith("#/s/")));
-  document.body.classList.toggle("wide", nav === "desk");
+  document.body.classList.toggle("wide", DESK && (nav === "desk" || nav === "dash") && !h.startsWith("#/s/"));
   if (h.startsWith("#/s/")) return showDetail(decodeURIComponent(h.slice(4)));
   if (nav === "desk") return showDesk(mine);
   if (nav === "trades") return showTrades(mine);
